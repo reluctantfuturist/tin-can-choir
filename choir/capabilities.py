@@ -196,6 +196,7 @@ def render_json(home, crew, provider_statuses, observed):
         features = _get(status, "features", {})
         remote = provider in METERED_PROVIDERS or features.get("metered")
         lane = ("remote, metered (billed by the gateway)" if remote else
+                "remote machine" if provider == "machine" else
                 "offline demo" if provider == "offline" else
                 "self-hosted (configured)" if provider == "local" else
                 "local subscription" if provider in VENDORS else "unknown provider")
@@ -221,6 +222,8 @@ def render_json(home, crew, provider_statuses, observed):
             key = model = None
         held = _get(recent, "held")
         capacity = "held" if held else quota.describe(pools.get(provider))
+        if provider == "machine":
+            capacity = _get(status, "capacity", "offline")
         agents.append({
             "agent": _text(name), "provider": _text(provider), "lane": lane,
             "provider_available": available, "cli_detected": bool(_get(status, "binary"))
@@ -271,6 +274,8 @@ def _format(data):
                     lines.append(f'  {label} · {", ".join(names)}')
         if row["observed"]:
             lines.append(f'  Recent activity {json.dumps(row["observed"])}')
+        if row["provider"] == "machine":
+            continue
         if row["lane"] == "offline demo":
             lines.append("  Built-in demo, no model")
             continue
@@ -314,6 +319,8 @@ def _statuses(agents):
 
     statuses = {}
     for agent in agents.values():
+        if agent.provider == "machine":
+            continue
         # Two agents on the same provider can have different endpoints and credentials.
         key = (agent.provider, agent.name) if agent.endpoint else agent.provider
         if key in statuses:
@@ -339,11 +346,15 @@ def main(argv, home):
         error = f"Usage: {COMMAND} capabilities [fetch] [--json]"
     elif (home / CREW_FILE).is_file():
         try:
-            agents = load_crew(home).agents
+            crew = load_crew(home)
+            agents = crew.agents
             statuses = _statuses(agents) if agents else {}
             if (home / DB_FILE).is_file():
                 store = Store(home / DB_FILE, agents)
                 observed = _observations(store, agents)
+                from .machines import describe, machines
+                for name, info in machines(crew, store).items():
+                    statuses[("machine", name)] = dict(available=info["online"], capacity=describe(info))
                 with store._db() as db:
                     assessments = memory(db, limit=5, agents=agents.values())
         except (ChoirError, OSError, ValueError, sqlite3.Error):

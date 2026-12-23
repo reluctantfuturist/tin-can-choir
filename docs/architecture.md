@@ -14,7 +14,7 @@ Tin Can Choir uses Python 3.11 or later and the standard library. Each project h
 
 ```toml
 [agents.lead]
-provider = "offline"     # offline | claude | codex | muse | openrouter | vercel | gateway | local
+provider = "offline"     # offline | claude | codex | muse | openrouter | vercel | gateway | local | machine
 # model and effort are optional. Absent = the provider CLI default.
 # The bus never picks or substitutes these.
 workdir = "."
@@ -56,7 +56,7 @@ IDs are stable, sortable, prefixed: `m_…` messages, `t_…` turns, `f_…` fai
    to the running turn. When the turn completes `ok`, updates become `done`. Extra briefs read mid-turn stay queued unless answered or delegated. So results the agent already picked up in a completed turn
    never cause another wake.
 6. A failed or expired turn returns its deliveries to `unread`, increments the attempt count and notifies each sending agent. A quota, authentication, missing CLI or unsupported configuration error pauses the agent until `choir resume AGENT`. A reported reset time does not resume the agent.
-7. Expired lease (lost acknowledgment, crash, reconnect) → turn `expired`,
+7. For provider turns, expired lease (lost acknowledgment, crash, reconnect) → turn `expired`,
    deliveries back to `unread`, visible in `choir status`. A late
    `complete_turn` on an expired turn is rejected and recorded, not applied.
 8. A request can have one result. `choir reply ID BODY` sends that result to the original sender with the same thread ID and `parent=ID`. For an unanswered request, the bridge uses the provider’s final text unless the agent delegated work with `--parent ID`. Delegation marks the incoming delivery `done` and keeps the request open. The next related result or failure notice includes the original request so the agent can decide when to reply. `choir status` lists open requests.
@@ -83,6 +83,21 @@ IDs are stable, sortable, prefixed: `m_…` messages, `t_…` turns, `f_…` fai
   (`AlreadyAnswered`).
 - Gateway usage is stored as the response's `usage` object, unchanged.
   Whether a lane is metered is a provider feature, not a usage field.
+
+## Machine mailboxes
+
+A machine address has a single consumer on another host. The local bridge
+leaves that address alone. The [worker](machines.md) sends a private binding
+and a persistent poll ID over SSH. Claim and poll ID commit together. Before
+starting the local command, the worker replaces the poll with a durable
+interruption report, then replaces that report with the result. A lost
+acknowledgment retries delivery. File bytes, reply and delivery completion
+commit together.
+
+A machine lease expiry always holds the mailbox. Only the original attempt
+can reconnect while its specific hold and unread delivery still exist.
+Cancellation or explicit resume prevents recovery of that attempt. Other
+providers retain the lease behavior described above.
 
 ## Bridge (bridge.py)
 

@@ -1,0 +1,253 @@
+"""Outbound SSH worker. The owner supplies commands, paths and the SSH target locally."""
+from __future__ import annotations
+
+import base64
+import fcntl
+from functools import lru_cache
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import secrets
+import shlex
+import signal
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+
+from .machines import FRAME, MAX_BYTES, MAX_FILES, NAME
+from .store import ChoirError
+
+
+def probe(*args):
+    try:
+        return subprocess.check_output(args, text=True, timeout=3, stderr=subprocess.DEVNULL).strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+@lru_cache
+def hardware():
+    ram = gpu = None
+    if platform.system() == "Darwin":
+        ram = probe("sysctl", "-n", "hw.memsize")
+        match = re.search(r"Chipset Model: (.+)", probe("system_profiler", "SPDisplaysDataType"))
+        gpu = match[1][:80] if match else None
+    elif platform.system() == "Linux":
+        ram = str(os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"))
+        gpu = probe("nvidia-smi", "--query-gpu=name", "--format=csv,noheader")[:80] or None
+    return dict(os=platform.system(), arch=platform.machine(), cpus=os.cpu_count(),
+                ram_gib=round(int(ram)/2**30, 1) if ram and ram.isdigit() else None, gpu=gpu)
+
+
+def report(cfg):
+    power = thermal = None
+    if platform.system() == "Darwin":
+        status = probe("pmset", "-g", "batt")
+        power = "ac" if "AC Power" in status else "battery" if "Battery Power" in status else None
+        limit = re.search(r"CPU_Speed_Limit\s*=\s*(\d+)", probe("pmset", "-g", "therm"))
+        thermal = int(limit[1]) if limit else None
+    elif platform.system() == "Linux":
+        for file in Path("/sys/class/power_supply").glob("*/online"):
+            try:
+                if (file.parent / "type").read_text().strip() == "Mains":
+                    power = "ac" if file.read_text().strip() == "1" else "battery"
+                    break
+            except OSError:
+                pass
+    return dict(hardware(), tasks=sorted(cfg["tasks"]), load_1m=round(os.getloadavg()[0], 2),
+                free_disk_gib=round(shutil.disk_usage(cfg["workdir"]).free/2**30, 1),
+                power=power, cpu_speed_limit_pct=thermal)
+
+
+def read_config(path):
+    if path.stat().st_mode & 0o077 or path.stat().st_uid != os.getuid():
+        raise ChoirError("Use a private machine config owned by you (chmod 600).")
+    cfg = tomllib.loads(path.read_text())
+    if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@-]*", cfg["host"])
+            or not re.fullmatch("[a-f0-9]{48}", cfg["binding"])
+            or not Path(cfg["home"]).is_absolute()
+            or not Path(cfg["workdir"]).is_absolute() or not Path(cfg["workdir"]).is_dir()
+            or not NAME.fullmatch(cfg["name"])):
+        raise ChoirError("Check the host, name, binding and absolute home and workdir.")
+    tasks = cfg["tasks"]
+    if not isinstance(tasks, dict) or not 1 <= len(tasks) <= 32:
+        raise ChoirError("List 1 to 32 tasks.")
+    for name, argv in tasks.items():
+        if (not NAME.fullmatch(name) or not isinstance(argv, list) or not argv or
+                not all(isinstance(s, str) and s and "\0" not in s for s in argv)):
+            raise ChoirError("Each task needs a name and a nonempty argument list.")
+    if type(cfg.get("timeout", 3600)) is not int or cfg.get("timeout", 3600) <= 0:
+        raise ChoirError("timeout must be a positive number of seconds.")
+    return cfg
+
+
+def ssh(cfg, request):
+    remote = shlex.join([cfg.get("choir", "choir"), "--home", cfg["home"], "machine", "exchange"])
+    data = json.dumps(dict(request, name=cfg["name"], binding=cfg["binding"], report=report(cfg))).encode()
+    if len(data) > FRAME:
+        raise ChoirError("Result too large to send.")
+    try:
+        proc = subprocess.run(["ssh", "-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
+                               "-oServerAliveInterval=15", "-oServerAliveCountMax=3",
+                               "-oForwardAgent=no", "-oClearAllForwardings=yes", "-oConnectTimeout=10",
+                               "--", cfg["host"], remote], input=data, stdout=subprocess.PIPE,
+                              timeout=None if request["op"] == "result" else 60)
+    except subprocess.TimeoutExpired:
+        raise ConnectionError("SSH timed out") from None
+    if proc.returncode in (75, 255):
+        raise ConnectionError("SSH disconnected")
+    if proc.returncode:
+        raise ChoirError("Coordinator rejected the exchange. Check the remote installation and pairing.")
+    try:
+        reply = json.loads(proc.stdout)
+        if not isinstance(reply, dict):
+            raise ConnectionError("Invalid SSH response")
+        return reply
+    except ValueError:
+        raise ConnectionError("Invalid SSH response") from None
+
+
+def artifacts(folder):
+    if folder.is_symlink():
+        raise ChoirError("Artifact directory was replaced.")
+    files = {}
+    left = MAX_BYTES
+    for path in folder.iterdir():
+        if not NAME.fullmatch(path.name) or len(files) >= MAX_FILES:
+            raise ChoirError("Invalid artifact name or too many files.")
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+            info = os.fstat(f.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ChoirError("Only ordinary files can be returned.")
+            raw = f.read(left + 1)
+        if len(raw) > left:
+            raise ChoirError("Artifact size limit exceeded.")
+        files[path.name] = base64.b64encode(raw).decode()
+        left -= len(raw)
+    return files
+
+
+def execute(cfg, body, folder, ping=lambda: None):
+    task, _, stdin = body.partition("\n")
+    argv = cfg["tasks"].get(task)
+    if not argv:
+        return "Task unavailable. Run machine list for configured names.", {}
+    with tempfile.TemporaryFile() as log, tempfile.TemporaryFile() as data:
+        env = {k: os.environ[k] for k in ("PATH", "HOME", "USER", "LANG", "TMPDIR") if k in os.environ}
+        env["CHOIR_ARTIFACTS"] = str(folder)
+        data.write(stdin.encode())
+        data.seek(0)
+        try:
+            proc = subprocess.Popen(argv, cwd=cfg["workdir"], env=env, stdin=data, stdout=log,
+                                    stderr=subprocess.STDOUT, start_new_session=True,
+                                    pass_fds=cfg.get("_locks", ()))
+        except OSError as exc:
+            return f"Could not start {task} ({type(exc).__name__}).", {}
+        deadline = time.monotonic() + cfg.get("timeout", 3600)
+        try:
+            while True:
+                try:
+                    code = proc.wait(timeout=min(15, max(0, deadline-time.monotonic())))
+                    text = f"{task} exited {code}"
+                    break
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() >= deadline:
+                        text = f"{task} timed out"
+                        break
+                    try:
+                        ping()
+                    except (OSError, ValueError, ChoirError):
+                        print("Heartbeat failed. Retaining task output locally.", file=sys.stderr)
+        finally:
+            if proc.returncode is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
+        size = log.tell()
+        log.seek(max(0, size - 16384))
+        text += (" (last 16 KiB)" if size > 16384 else "") + "\n" + log.read(16384).decode(errors="replace")
+        try:
+            return text, artifacts(folder)
+        except (OSError, ChoirError) as exc:
+            reason = str(exc) if isinstance(exc, ChoirError) else type(exc).__name__
+            return text + f"\nArtifacts kept on worker in {folder.name} ({reason}).", None
+
+
+def save(path, obj):
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as f:
+        json.dump(obj, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(f.name, path)
+
+
+def cycle(cfg, pending, call=ssh):
+    if not pending.exists():
+        save(pending, {"op": "poll", "request": secrets.token_hex(16)})
+    request = json.loads(pending.read_text())
+    if request["op"] == "poll":
+        job = call(cfg, request)
+        if not job:
+            pending.unlink()
+            return False
+        ids = {"turn": job["turn"], "message": job["message"]}
+        # After this write, restart can only deliver a result, never re-run argv.
+        folder = Path(tempfile.mkdtemp(prefix="retained-", dir=pending.parent))
+        save(pending, dict(ids, op="result", files={},
+                           text=f"Worker interrupted. Task may still be running. Check {folder.name} before retrying."))
+        text, files = execute(cfg, job["body"], folder, lambda: call(cfg, dict(ids, op="ping")))
+        request = dict(ids, op="result", text=text, files=files or {})
+        save(pending, request)
+        if files is not None:
+            shutil.rmtree(folder, ignore_errors=True)
+    answer = call(cfg, request)
+    if answer.get("accepted") is False:
+        saved = pending.with_name("rejected-" + secrets.token_hex(12) + ".json")
+        pending.rename(saved)
+        print(f"Turn closed. Late result retained at {saved}.", file=sys.stderr)
+    elif answer.get("accepted") is True:
+        pending.unlink()
+    else:
+        raise ConnectionError("Missing result acknowledgement")
+    return True
+
+
+def connect(path, once):
+    def stop(*_):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, stop)
+    if signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:
+        signal.signal(signal.SIGHUP, stop)
+    cfg = read_config(path)
+    directory = path.parent / (".choir-" + cfg["binding"])
+    directory.mkdir(mode=0o700, exist_ok=True)
+    if directory.is_symlink() or directory.stat().st_uid != os.getuid() or directory.stat().st_mode & 0o077:
+        raise ChoirError("Worker state directory must be private.")
+    with (directory / "lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ChoirError("Another worker or its task still owns this connection.") from None
+        # A task that outlives the worker keeps the lock until it exits.
+        cfg["_locks"] = (lock.fileno(),)
+        while True:
+            try:
+                busy = cycle(cfg, directory / "pending.json")
+                if once:
+                    return
+                if not busy:
+                    time.sleep(10)
+            except ConnectionError:
+                if once:
+                    raise ChoirError("SSH disconnected. Reconnect to deliver any saved result.") from None
+                print("SSH disconnected. Retrying in 10 seconds.", file=sys.stderr)
+                time.sleep(10)

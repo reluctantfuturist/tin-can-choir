@@ -49,6 +49,12 @@ choir thread ID
 - `choir run --once` exits when no work is ready or the turn limit is reached. Use `choir run` to keep checking for messages until you press Ctrl-C.
 - `choir status` lists active turns, pending replies, failures and reported usage.
 
+## Run tasks on another machine
+
+A second computer can pull named tasks over SSH and return output and files
+to the sending agent. Use `choir machine list` to see the available tasks and
+last reported capacity. [Connect a worker](docs/machines.md).
+
 ## Inspect assignments
 
 `choir work --open` lists briefs without a linked result, oldest first. A

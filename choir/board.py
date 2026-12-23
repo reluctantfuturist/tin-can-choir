@@ -25,6 +25,8 @@ LANE_OWN = "self-hosted (configured)"
 
 def lane_label(provider: str, features: dict | None) -> tuple[str, bool | None]:
     """Return the access label and billing status, or None for unverified billing."""
+    if provider == "machine":
+        return "remote machine", None
     if provider == "local":
         return LANE_OWN, None
     f = features or {}
@@ -49,6 +51,8 @@ def snapshot(crew: Crew, store: Store, *, turns: int = 15, failures: int = 10,
     holds = store.holds()
     counts = store.counts()
     live = store.live_turns()
+    from .machines import machines, describe
+    workers = machines(crew, store)
     agents = []
     for name, a in crew.agents.items():
         limit = crew.server_limit(name)
@@ -78,6 +82,7 @@ def snapshot(crew: Crew, store: Store, *, turns: int = 15, failures: int = 10,
             "state": ("held" if name in holds else "lease expired" if lapsed
                       else "running" if running
                       else "waiting" if c.get("unread") and limit and limit.full(live)
+                      else "offline" if name in workers and not workers[name]["online"]
                       else "idle"),
             "lease_lapsed": lapsed,
             "running_turn": running.id if running else None,
@@ -88,7 +93,8 @@ def snapshot(crew: Crew, store: Store, *, turns: int = 15, failures: int = 10,
             "last_model": last_model.model if last_model else None,
             "usage": reported.usage if reported else None,
             "usage_turn": reported.id if reported else None,
-            "capacity": quota.describe(pools.get(a.provider), NOT_REPORTED),
+            "capacity": (describe(workers[name]) if name in workers else
+                         quota.describe(pools.get(a.provider), NOT_REPORTED)),
             "turns": len(recent), "failures": len(fails),
             "last_failure": fails[0].kind if fails else None,
         })
@@ -133,6 +139,9 @@ def render_text(snap: dict) -> str:
             line += f", in turn {a['in_turn']}"
         if a.get("requested"):
             model += " (assignment)"
+        if a["provider"] == "machine":
+            out.append(line + "   " + a["capacity"])
+            continue
         out.append(line + f"   model: {model}   effort: {a['effort'] or 'default'}   access: {a['lane']}")
         if a["metered"]:
             out.append("      Gateway billing applies per request"
@@ -238,7 +247,7 @@ def _usage(usage: dict | None) -> str:
 def _agent(a: dict) -> str:
     offline = a["provider"] == "offline"
     provider = _PROVIDERS.get(a["provider"], a["provider"])
-    default = "—" if offline else "Default"
+    default = "—" if offline or a["provider"] == "machine" else "Default"
     model = variant_label(a) or a["model"] or ("None set" if a["model_source"] == "none set" else default)
     billing = ' <span class="meter">· remote, metered</span>' if a["metered"] else ""
     info = [f'<p>Messages in progress · {a["in_turn"]:,} &nbsp; Processed · {a["done"]:,}</p>']
@@ -254,7 +263,8 @@ def _agent(a: dict) -> str:
         info.append(f'<p>Last reported usage · <code>{_e(a["usage_turn"])}</code></p>'
                     + _usage(a["usage"]))
     if a["capacity"] != NOT_REPORTED:
-        info.append(f'<p>Shared subscription · {_e(a["capacity"])}</p>')
+        label = "Machine" if a["provider"] == "machine" else "Shared subscription"
+        info.append(f'<p>{label} · {_e(a["capacity"])}</p>')
     return f"""<details class="agent" data-key="{_e(a['name'])}">
 <summary class="columns">
 <span class="name"><b>{_e(a['name'])}</b><small>{_e(provider)}{billing}</small></span>

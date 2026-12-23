@@ -1,0 +1,134 @@
+# Run tasks on another machine
+
+The coordinator keeps the crew database. A worker connects to it over SSH
+and pulls one brief at a time. A worker address can offer builds, tests,
+renders, or a model CLI. You choose the commands on that machine. Agents see
+task names and the latest capacity readings and decide where to send work.
+
+Both machines need the same version of Choir. Use a trusted SSH account with
+key authentication and a verified host key. Any SSH route works, including a
+LAN or VPN. The worker needs no listening port. The coordinator needs no
+login on the worker.
+
+## On the coordinator
+
+Add a mailbox to the project's private `.choir/crew.toml` and restart
+`choir run` if it was running.
+
+```toml
+[agents.laptop]
+provider = "machine"
+```
+
+For a new project, `choir init --agent lead=offline --agent laptop=machine`
+sets up an offline agent and a machine mailbox.
+
+```sh
+choir machine pair laptop
+command -v choir
+(cd .choir && pwd)
+```
+
+Copy the private pairing ID and the two absolute paths to the worker. The
+pairing ID identifies this mailbox in this database. SSH controls access.
+Keep the ID, machine addresses and configuration outside version control.
+Use separate bindings for different machines and projects.
+
+## On the worker
+
+Create a private directory outside the checkout. Put this configuration in
+`worker.toml` inside it. Replace the sample paths and pairing ID. Use a
+dedicated working copy of the project at the revision you want to build.
+Choir does not copy or update your source tree.
+
+```toml
+host = "studio"                 # SSH alias
+home = "/srv/project/.choir"    # coordinator
+choir = "/opt/bin/choir"        # coordinator executable, optional if on PATH
+name = "laptop"
+binding = "paste-the-pairing-id-here"
+workdir = "/work/project"       # worker
+timeout = 3600                  # seconds per task
+
+[tasks]
+check = ["python3", "-c", "import os,pathlib; pathlib.Path(os.environ['CHOIR_ARTIFACTS'], 'ready.txt').write_text('ready')"]
+build = ["cargo", "build", "--locked"]
+render = ["./render-preview"]
+review = ["claude", "-p"]
+```
+
+Start with just `check`. Add only commands you trust and have installed.
+
+```sh
+chmod 600 worker.toml
+choir machine connect worker.toml
+```
+
+The foreground worker checks for mail every ten seconds when idle.
+`--once` handles at most one job and exits. Leave `choir run` running on
+the coordinator to wake agents when a result arrives.
+
+## Send work on the coordinator
+
+```sh
+choir machine list
+choir send laptop check --key first-check
+choir inbox you
+choir machine fetch BRIEF_ID ./received
+cat ./received/ready.txt
+```
+
+Replace `BRIEF_ID` with the ID from `send`. The destination must be new.
+Use `choir thread BRIEF_ID` to check a reply. Agents can add
+`--parent ORIGINAL_BRIEF_ID` to delegate and receive the result on the
+original thread. Each brief has one result. An unused machine makes no
+model calls.
+
+The first line of the brief is the exact task name. Remaining lines go to
+standard input. The worker runs the configured argument list directly.
+To supply a short review request to a configured CLI, for example, use
+
+```sh
+choir send laptop 'review
+Review the current checkout and summarize the changes.'
+```
+
+The process receives PATH, HOME, USER, LANG and TMPDIR when available, plus
+`CHOIR_ARTIFACTS`, an empty directory for that task. Results include the exit
+code and last 16 KiB of combined output. Write up to 16 ordinary files with
+a combined size of 8 MiB directly into this directory. Names start with a
+letter or digit and may contain dots, underscores and dashes. Oversized or
+invalid output stays on the worker. Returned files are stored in the private
+crew database until you remove the project state.
+
+## Availability and recovery
+
+- A machine appears offline after 60 seconds without a report. Check
+  `choir machine list` for task names, queue, holds, CPU count, load, RAM,
+  disk and available GPU, power and thermal information. Missing readings
+  appear as null. Hardware hints never route work automatically.
+- Queued work waits. To move a queued task, run `choir machine cancel BRIEF_ID`
+  before sending it elsewhere. Cancellation does not kill running processes.
+- Running workers renew a five-minute lease. If it expires, the crew holds the
+  mailbox and notifies the sender. Leave the hold in place to allow the same
+  worker to reconnect. It can return a saved result without repeating the task.
+- Check for partial work before using `choir resume laptop`. Resuming allows
+  a new attempt and closes the old one. A disconnected worker may still be
+  working. Late results after cancellation or resume stay in a private
+  `rejected-*.json` file beside the worker's pending state.
+- If the worker restarts after recording that execution may have started,
+  it reports an unknown outcome instead of replaying the command.
+  Check the working copy and the named artifact directory before retrying.
+  Use Ctrl-C to stop the worker. Keep tasks in the foreground. A detached
+  subprocess can outlive its parent and close its inherited worker lock.
+
+## Trust boundary
+
+Only connect machines and crews you control. Every crew member can request
+the tasks you expose. A task runs with the worker account's permissions.
+Commands that evaluate standard input, build scripts, project dependencies
+and agent tools can all execute code. Use a separate account or workspace
+where appropriate. Keep secrets out of logs and artifacts. Task output
+returns to the sending agent and may be included in its next model prompt.
+Give each task the least access it needs. A pairing ID does not restrict an
+SSH user who already has access to the coordinator.

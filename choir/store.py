@@ -56,6 +56,13 @@ CREATE TABLE IF NOT EXISTS turns(
     message_ids TEXT NOT NULL, started_at TEXT NOT NULL, lease_until TEXT NOT NULL,
     ended_at TEXT, provider TEXT, model TEXT, usage TEXT);
 CREATE INDEX IF NOT EXISTS turns_agent ON turns(agent, state);
+CREATE TABLE IF NOT EXISTS machines(
+    agent TEXT PRIMARY KEY, binding TEXT NOT NULL UNIQUE, seen TEXT, report TEXT);
+CREATE TABLE IF NOT EXISTS machine_claims(
+    turn_id TEXT PRIMARY KEY, request TEXT NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS machine_files(
+    message TEXT NOT NULL, name TEXT NOT NULL, content BLOB NOT NULL,
+    PRIMARY KEY(message, name));
 CREATE TABLE IF NOT EXISTS local_runs(
     turn_id TEXT PRIMARY KEY REFERENCES turns(id), local_model TEXT NOT NULL,
     upstream_model TEXT, quantization TEXT);
@@ -547,7 +554,7 @@ class Store:
     def claim_wake(self, agent: str, *, provider: str | None = None,
                    local_identity: Callable[[str | None], dict] | None = None,
                    lease_s: int = DEFAULT_LEASE_S, sharing: tuple[str, ...] = (),
-                   parallel: int | None = None) -> Turn | None:
+                   parallel: int | None = None, machine_request: str | None = None) -> Turn | None:
         """Rule 4: one brief or a batch of updates, or None.
 
         With ``parallel``, also None while that many of the ``sharing`` agents
@@ -598,6 +605,8 @@ class Store:
                        " provider) VALUES (?,?,?,?,?,?,?)",
                        (tid, agent, "running", json.dumps(ids), iso(now),
                         iso(now + timedelta(seconds=lease_s)), provider))
+            if machine_request:
+                db.execute("INSERT INTO machine_claims VALUES (?,?)", (tid, machine_request))
             if local_identity:
                 identity = local_identity(selection(db, ids[0]).get("model"))
                 if identity:
@@ -618,7 +627,8 @@ class Store:
             return cur.rowcount == 1
 
     def complete_turn(self, turn_id: str, text: str = "", *, usage: dict | None = None,
-                      model: str | None = None, provider: str | None = None) -> CompleteOutcome:
+                      model: str | None = None, provider: str | None = None,
+                      files: dict[str, bytes] | None = None) -> CompleteOutcome:
         """Acknowledge updates and atomically reply to the turn’s own brief.
 
         A brief the agent delegated during the turn (it sent a child brief with
@@ -666,6 +676,9 @@ class Store:
                     elif mid == turn.message_ids[0]:
                         body = (text or "").strip() or "(The agent finished its turn without reply text.)"
                         replies.append(self._reply(db, msg, body, True))
+                        if files:
+                            db.executemany("INSERT INTO machine_files VALUES (?,?,?)",
+                                           [(mid, k, v) for k, v in files.items()])
                     else:
                         # Reading another brief mid-turn cannot answer it with this turn's text.
                         db.execute("UPDATE deliveries SET state='unread',turn_id=NULL "
@@ -708,7 +721,8 @@ class Store:
                    " VALUES (?,?,?,?,?,?,?)", (fid, turn.id, turn.agent, kind, detail, reset_at, now))
         most = db.execute("SELECT MAX(attempts) FROM deliveries WHERE message_id IN (%s)"
                           % ",".join("?" * len(turn.message_ids)), turn.message_ids).fetchone()[0]
-        held = kind in HOLD_KINDS or (most or 0) >= MAX_ATTEMPTS
+        # A disconnected machine may still be compiling or rendering.
+        held = turn.provider == "machine" or kind in HOLD_KINDS or (most or 0) >= MAX_ATTEMPTS
         if held:
             db.execute("INSERT OR REPLACE INTO holds(agent, failure_id, kind, reset_at, since) "
                        "VALUES (?,?,?,?,?)", (turn.agent, fid, kind, reset_at, now))
@@ -725,6 +739,10 @@ class Store:
             hold = (f" {turn.agent} is held: no new turn starts until someone runs "
                     f"`choir resume {turn.agent}`." if held else
                     f" The messages are unread again and {turn.agent} may wake for them once more.")
+            if turn.provider == "machine":
+                hold = (" This machine is held. It may still be working and can reconnect. "
+                        "Check partial work before resuming. Resume permits re-execution and "
+                        "rejects any previous result.")
             body = (f"Turn {turn.id} for {turn.agent} ended {state} ({kind}): {detail}.{reset}"
                     f"{hold} Affected: {', '.join(briefs)}. The bus did not retry elsewhere or "
                     "change the model; check any partial work and decide whether to wait, "
@@ -734,7 +752,7 @@ class Store:
             db.execute("INSERT INTO messages(id, thread, parent, sender, recipient, kind, body,"
                        " created_at, idempotency_key) VALUES (?,?,?,?,?,?,?,?,?)",
                        (mid, first["thread"], briefs[0], SYSTEM, issuer, "notice", body, now,
-                        f"notice:{turn.id}:{issuer}"))
+                        f"notice:{fid if turn.provider == 'machine' else turn.id}:{issuer}"))
             db.execute("INSERT INTO deliveries(message_id, recipient) VALUES (?,?)", (mid, issuer))
         return FailureRecord(fid, turn.id, turn.agent, kind, detail, reset_at, now)
 
