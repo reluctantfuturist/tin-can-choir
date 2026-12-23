@@ -7,9 +7,9 @@ import time
 from pathlib import Path
 
 
-def probe(*args):
+def probe(*args, timeout=1):
     try:
-        return subprocess.check_output(args, text=True, timeout=1, stderr=subprocess.DEVNULL).strip()
+        return subprocess.check_output(args, text=True, timeout=timeout, stderr=subprocess.DEVNULL).strip()
     except (OSError, subprocess.SubprocessError, UnicodeError):
         return ""
 

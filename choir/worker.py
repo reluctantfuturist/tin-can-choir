@@ -30,7 +30,7 @@ def hardware():
     ram = gpu = None
     if platform.system() == "Darwin":
         ram = probe("sysctl", "-n", "hw.memsize")
-        match = re.search(r"Chipset Model: (.+)", probe("system_profiler", "SPDisplaysDataType"))
+        match = re.search(r"Chipset Model: (.+)", probe("system_profiler", "SPDisplaysDataType", timeout=3))
         gpu = match[1][:80] if match else None
     elif platform.system() == "Linux":
         ram = str(os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"))
