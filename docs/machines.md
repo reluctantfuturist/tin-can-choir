@@ -55,7 +55,27 @@ check = ["python3", "-c", "import os,pathlib; pathlib.Path(os.environ['CHOIR_ART
 build = ["cargo", "build", "--locked"]
 render = ["./render-preview"]
 review = ["claude", "-p"]
+
+[providers]                     # optional task-to-provider labels
+review = "claude"
 ```
+
+A machine can run model tasks alongside build tasks in the same serial queue.
+For example, send a message whose first line is `review` and put the brief
+on the following lines. Claude Code runs in the worker's working directory
+using its local sign-in and permissions. A provider label
+advertises the task and opts it into per-brief CLI arguments. For example:
+
+    choir send laptop 'review
+    Check the latest commit for regressions.' --model sonnet --effort high
+
+Labels for Claude Code (claude), Codex (codex) and Muse (muse) use their
+respective model and effort flags. Use lowercase labels. The worker appends
+only requested options to the configured command. Omit fixed model flags
+and trailing positional arguments in the command when using this option.
+A task without a provider label will return an error without running if it
+receives a model or effort selection.
+Remove the corresponding label if you omit a task.
 
 Start with just `check`. Add only commands you trust and have installed.
 
@@ -104,7 +124,8 @@ crew database until you remove the project state.
 ## Availability and recovery
 
 - A machine appears offline after 60 seconds without a report. Check
-  `choir machine list` for task names, queue, holds, CPU count, load, RAM,
+  `choir machine list` for task names, queue, holds, CPU count, 1/5/15 minute load, RAM,
+  memory pressure, swap-out activity,
   disk and available GPU, power and thermal information. Missing readings
   appear as null. Hardware hints never route work automatically.
 - Queued work waits. To move a queued task, run `choir machine cancel BRIEF_ID`

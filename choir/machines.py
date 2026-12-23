@@ -9,6 +9,7 @@ import re
 import secrets
 import sys
 
+from .pressure import sample
 from .store import ChoirError, OPERATOR, TurnClosed, iso
 
 LEASE = 300
@@ -35,12 +36,18 @@ def machines(crew, store):
 def describe(info):
     parts = ["online" if info["online"] else "offline"]
     if info.get("tasks"):
-        parts.append(", ".join(info["tasks"]))
+        labels = info.get("providers")
+        parts.append(", ".join(f"{task} ({labels[task]})" if isinstance(labels, dict) and task in labels else task
+                               for task in info["tasks"]))
     for key, unit in (("cpus", " CPUs"), ("ram_gib", " GiB RAM"), ("gpu", ""),
-                      ("free_disk_gib", " GiB free"), ("load_1m", " load"), ("power", " power"),
+                      ("free_disk_gib", " GiB free"), ("load_1m", " load 1m"),
+                      ("load_5m", " load 5m"), ("load_15m", " load 15m"),
+                      ("memory_pressure", " memory pressure"), ("power", " power"),
                       ("cpu_speed_limit_pct", "% CPU limit")):
         if info.get(key) is not None:
             parts.append(str(info[key]) + unit)
+    if info.get("swapout_pages") is not None:
+        parts.append(f"{info['swapout_pages']} pages swapped out in {info.get('sample_seconds')}s")
     return " · ".join(parts)
 
 
@@ -48,7 +55,11 @@ def planning(crew, store, command):
     workers = machines(crew, store)
     if not workers:
         return ""
-    return ("\n\nMachines (last reported observations): " + json.dumps(workers) +
+    return ("\n\nCoordinator: " + json.dumps(sample()) +
+            "\nMachines (last reported observations): " + json.dumps(workers) +
+            "\nProviders map task names to model tools on that host. Send the task name, a newline and the prompt. Use --model and --effort for provider tasks. "
+            "Compare 1/5/15 minute load with CPU count, memory pressure, swap activity, CPU limits and queues. "
+            "Recheck spikes before expanding work. Missing or stale readings are unknown." +
             f"\nChoose a machine and task yourself. Use {command} send NAME 'TASK' --parent ID. "
             "The first line is the exact task name. Optional subsequent lines go to stdin. "
             "Offline work waits. Check machine list for current availability. "
@@ -144,7 +155,14 @@ def exchange(crew, store, req):
         if msg.kind != "brief":
             store.complete_turn(turn.id)
             return {}
-        return {"turn": turn.id, "message": msg.id, "body": msg.body}
+        choice = store.selection(msg.id)
+        if choice:
+            task = msg.body.partition("\n")[0]
+            providers = req["report"].get("providers")
+            if not isinstance(providers, dict) or task not in providers:
+                store.complete_turn(turn.id, "This task does not advertise model selection. No command ran.")
+                return {}
+        return {"turn": turn.id, "message": msg.id, "body": msg.body, **choice}
     turn = store.get_turn(req["turn"])
     if turn.agent != name or turn.provider != "machine" or turn.message_ids != [req["message"]]:
         raise ChoirError("Wrong machine turn.")

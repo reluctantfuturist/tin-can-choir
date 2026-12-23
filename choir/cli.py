@@ -88,7 +88,7 @@ def cmd_report(args):
 def cmd_send(args):
     crew = _crew(args)
     if args.to in crew.agents and crew.agents[args.to].provider == "machine":
-        if args.kind != "brief" or args.model is not None or args.effort is not None:
+        if args.kind != "brief":
             raise ChoirError("Send a task name to a machine. Its command is configured on the worker.")
     store = crew.store()
     sender = args.sender or _me()

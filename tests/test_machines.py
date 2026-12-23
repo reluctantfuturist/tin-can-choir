@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from choir import machines as m, worker
+from choir import machines as m, worker, pressure
 from choir.bridge import Bridge
 from choir.crew import init_home, parse_agent_spec
 from choir.store import ChoirError, utc_now
@@ -40,6 +40,49 @@ print(sys.stdin.read())
 
     def poll(self):
         return self.remote(self.cfg, {"op": "poll", "request": secrets.token_hex(16)})
+
+    def test_model_task_runs_on_paired_machine_and_returns_to_sender(self):
+        self.cfg.update(tasks={"review": [sys.executable, "-c",
+                         "import sys;print('reply:',sys.stdin.read(),*sys.argv[1:])"]}, providers={"review": "claude"})
+        def remote(cfg, req):
+            return m.exchange(self.crew, self.store, dict(req, name=cfg["name"],
+                              binding=self.binding, report=worker.report(cfg)))
+        with patch.object(worker, "hardware", return_value={}):
+            self.assertFalse(worker.cycle(self.cfg, self.pending, remote))
+            prompt = m.planning(self.crew, self.store, "choir")
+            self.assertIn('"review": "claude"', prompt)
+            self.assertIn("load_15m", prompt)
+            msg = self.store.send("lead", "laptop", "review\nmy brief", model="chosen", effort="low")
+            self.assertTrue(worker.cycle(self.cfg, self.pending, remote))
+            reply = self.store.result_for(msg.id)
+            self.assertEqual(reply.recipient, "lead")
+            self.assertIn("reply: my brief --model chosen --effort low", reply.body)
+            self.assertEqual(self.store.unread_count("lead"), 1)
+
+    def test_no_silent_model_fallback_or_unconfigured_flags(self):
+        msg = self.store.send("lead", "laptop", "render", model="chosen")
+        self.assertFalse(self.poll())
+        self.assertIn("No command ran", self.store.result_for(msg.id).body)
+        self.cfg["providers"] = {"render": "claude"}
+        with patch.object(subprocess, "Popen") as run:
+            text, _ = worker.execute(self.cfg, "render", self.root, model="--version")
+            self.assertIn("Invalid", text)
+            run.assert_not_called()
+
+    def test_pressure_trends_reset_and_gaps(self):
+        probes = {"sysctl": "2", "pmset": "CPU_Speed_Limit = 83", "vm_stat": "Swapouts: 111."}
+        with patch.object(pressure.platform, "system", return_value="Darwin"), \
+             patch.object(pressure.time, "time", return_value=200), \
+             patch.object(pressure.os, "getloadavg", return_value=(12, 4, 2)), \
+             patch.object(pressure, "probe", side_effect=lambda cmd, *args: probes[cmd]):
+            r = pressure.sample((185, 101))
+            self.assertEqual([r["load_1m"], r["load_5m"], r["load_15m"]], [12, 4, 2])
+            self.assertEqual((r["swapout_pages"], r["sample_seconds"]), (10, 15))
+            self.assertEqual((r["memory_pressure"], r["cpu_speed_limit_pct"]), ("warning", 83))
+            for old in (None, (200, 111), (185, 120), (40, 100)):
+                self.assertIsNone(pressure.sample(old)["swapout_pages"])
+            probes.update(sysctl="", pmset="", vm_stat="")
+            self.assertIsNone(pressure.sample()["memory_pressure"])
 
     def test_lost_ack_one_run_one_wake(self):
         original = self.store.send("you", "lead", "project")

@@ -20,15 +20,9 @@ import tempfile
 import time
 import tomllib
 
+from .pressure import probe, sample
 from .machines import FRAME, MAX_BYTES, MAX_FILES, NAME
 from .store import ChoirError
-
-
-def probe(*args):
-    try:
-        return subprocess.check_output(args, text=True, timeout=3, stderr=subprocess.DEVNULL).strip()
-    except (OSError, subprocess.SubprocessError):
-        return ""
 
 
 @lru_cache
@@ -46,12 +40,10 @@ def hardware():
 
 
 def report(cfg):
-    power = thermal = None
+    power = None
     if platform.system() == "Darwin":
         status = probe("pmset", "-g", "batt")
         power = "ac" if "AC Power" in status else "battery" if "Battery Power" in status else None
-        limit = re.search(r"CPU_Speed_Limit\s*=\s*(\d+)", probe("pmset", "-g", "therm"))
-        thermal = int(limit[1]) if limit else None
     elif platform.system() == "Linux":
         for file in Path("/sys/class/power_supply").glob("*/online"):
             try:
@@ -60,9 +52,11 @@ def report(cfg):
                     break
             except OSError:
                 pass
-    return dict(hardware(), tasks=sorted(cfg["tasks"]), load_1m=round(os.getloadavg()[0], 2),
+    readings = sample(cfg.get("_sample"))
+    cfg["_sample"] = readings["sampled_at"], readings["swapouts"]
+    return dict(hardware(), tasks=sorted(cfg["tasks"]), providers=cfg.get("providers", {}),
                 free_disk_gib=round(shutil.disk_usage(cfg["workdir"]).free/2**30, 1),
-                power=power, cpu_speed_limit_pct=thermal)
+                power=power, **readings)
 
 
 def read_config(path):
@@ -82,6 +76,12 @@ def read_config(path):
         if (not NAME.fullmatch(name) or not isinstance(argv, list) or not argv or
                 not all(isinstance(s, str) and s and "\0" not in s for s in argv)):
             raise ChoirError("Each task needs a name and a nonempty argument list.")
+    providers = cfg.get("providers", {})
+    if not isinstance(providers, dict) or any(
+        task not in tasks or not isinstance(label, str) or not NAME.fullmatch(label)
+        for task, label in providers.items()
+    ):
+        raise ChoirError("Provider labels must refer to configured tasks.")
     if type(cfg.get("timeout", 3600)) is not int or cfg.get("timeout", 3600) <= 0:
         raise ChoirError("timeout must be a positive number of seconds.")
     return cfg
@@ -133,11 +133,26 @@ def artifacts(folder):
     return files
 
 
-def execute(cfg, body, folder, ping=lambda: None):
+def execute(cfg, body, folder, ping=lambda: None, *, model=None, effort=None):
     task, _, stdin = body.partition("\n")
     argv = cfg["tasks"].get(task)
     if not argv:
         return "Task unavailable. Run machine list for configured names.", {}
+    if model or effort:
+        provider = cfg.get("providers", {}).get(task)
+        if provider not in ("claude", "codex", "muse"):
+            return "Task does not support model selection. No command ran.", {}
+        if any(v is not None and (not isinstance(v, str) or not v.strip() or v.startswith("-")
+                                  or any(ord(c) < 32 for c in v)) for v in (model, effort)):
+            return "Invalid model or effort. No command ran.", {}
+        argv = list(argv)
+        if model:
+            argv += ["--model", model]
+        if effort:
+            if provider == "codex":
+                argv += ["-c", "model_reasoning_effort=" + json.dumps(effort)]
+            else:
+                argv += ["--reasoning-effort" if provider == "muse" else "--effort", effort]
     with tempfile.TemporaryFile() as log, tempfile.TemporaryFile() as data:
         env = {k: os.environ[k] for k in ("PATH", "HOME", "USER", "LANG", "TMPDIR") if k in os.environ}
         env["CHOIR_ARTIFACTS"] = str(folder)
@@ -203,7 +218,8 @@ def cycle(cfg, pending, call=ssh):
         folder = Path(tempfile.mkdtemp(prefix="retained-", dir=pending.parent))
         save(pending, dict(ids, op="result", files={},
                            text=f"Worker interrupted. Task may still be running. Check {folder.name} before retrying."))
-        text, files = execute(cfg, job["body"], folder, lambda: call(cfg, dict(ids, op="ping")))
+        text, files = execute(cfg, job["body"], folder, lambda: call(cfg, dict(ids, op="ping")),
+                              model=job.get("model"), effort=job.get("effort"))
         request = dict(ids, op="result", text=text, files=files or {})
         save(pending, request)
         if files is not None:
