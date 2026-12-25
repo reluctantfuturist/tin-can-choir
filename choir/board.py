@@ -10,7 +10,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import quota
+from . import quota, subagents
 from .crew import Crew
 from .identity import PRODUCT_NAME
 from .store import Store
@@ -68,7 +68,14 @@ def snapshot(crew: Crew, store: Store, *, turns: int = 15, failures: int = 10,
         if feats is None:
             feats = {"metered": a.metered, "remote": a.metered}
         lane, metered = lane_label(a.provider, feats)
+        children = []
+        if running and not lapsed:
+            if running.provider == "claude":
+                children = subagents.local(crew.home, running.id)
+            elif running.provider == "machine" and workers.get(name, {}).get("subagent_turn") == running.id:
+                children = workers[name]["subagents"]
         agents.append({
+            **({"subagents": children} if children else {}),
             "name": name, "provider": a.provider, "metered": metered,
             "api_key_env": a.api_key_env if metered else None,   # the NAME only
             "model": requested.get("model", a.model),
@@ -130,6 +137,14 @@ def observed(snap: dict) -> dict:
             for a in snap["agents"]}
 
 
+def _child_label(child):
+    parts = [child["kind"], child["id"][:6], child["model"] or "model unknown"]
+    if "elapsed_s" in child:
+        minutes, seconds = divmod(child["elapsed_s"], 60)
+        parts.append(f"~{minutes}m {seconds}s" if minutes else f"~{seconds}s")
+    return " · ".join(parts)
+
+
 def render_text(snap: dict) -> str:
     out = [f"{snap['product']} — agents in {snap['home']}/"]
     for a in snap["agents"]:
@@ -141,8 +156,12 @@ def render_text(snap: dict) -> str:
             model += " (assignment)"
         if a["provider"] == "machine":
             out.append(line + "   " + a["capacity"])
+        else:
+            out.append(line + f"   model: {model}   effort: {a['effort'] or 'default'}   access: {a['lane']}")
+        for child in a.get("subagents", []):
+            out.append(f"      Claude subagent · {child['state']} · {_child_label(child)}")
+        if a["provider"] == "machine":
             continue
-        out.append(line + f"   model: {model}   effort: {a['effort'] or 'default'}   access: {a['lane']}")
         if a["metered"]:
             out.append("      Gateway billing applies per request"
                        + (f"; key read from ${a['api_key_env']}" if a.get("api_key_env") else ""))
@@ -254,6 +273,13 @@ def _agent(a: dict) -> str:
     if a["running_turn"]:
         label = "Lease expired" if a["lease_lapsed"] else "Lease ends"
         info.append(f'<p>Turn <code>{_e(a["running_turn"])}</code> · {label} {_time(a["lease_until"])}</p>')
+    summary = ""
+    if children := a.get("subagents"):
+        active = sum(c["state"] == "running" for c in children)
+        summary = f'<small class="meter">Subagents · {active} of {len(children)} running</small>'
+        info.append("<p>Claude subagents</p>")
+        for child in children:
+            info.append(f'<p>{_badge(child["state"])} {_e(_child_label(child))}</p>')
     if a.get("requested"):
         info.append("<p>Requested for this turn · " + _e(", ".join(
             f"{key} {value}" for key, value in a["requested"].items())) + "</p>")
@@ -267,7 +293,7 @@ def _agent(a: dict) -> str:
         info.append(f'<p>{label} · {_e(a["capacity"])}</p>')
     return f"""<details class="agent" data-key="{_e(a['name'])}">
 <summary class="columns">
-<span class="name"><b>{_e(a['name'])}</b><small>{_e(provider)}{billing}</small></span>
+<span class="name"><b>{_e(a['name'])}</b><small>{_e(provider)}{billing}</small>{summary}</span>
 {_badge(a['state'])}
 <span class="model" data-label="Model"><span class="sr">Configured model </span>{_e(model)}</span>
 <span class="effort" data-label="Effort"><span class="sr">Configured effort </span>{_e(a['effort'] or default)}</span>

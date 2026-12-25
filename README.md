@@ -89,7 +89,9 @@ Run `choir board --html board.html` in an initialized project. Open `board.html`
 
 The board shows running agents, messages queued for agents, delegated requests awaiting a final reply and unread messages in your inbox. The agent list shows configured model and effort. Expand a row for the last reported model and usage, when available. Expand a turn or failure for details.
 
-The file includes agent names, message IDs and provider diagnostics. Review it before sharing.
+When Claude Code reports subagents, expand the running parent to see their type, model when available, state and estimated elapsed time. `choir status` and `choir status --json` show the same information. Children share the parent turn and add no separate usage or agent count.
+
+The file includes agent names, subagent labels, message IDs and provider diagnostics. Review it before sharing.
 
 ### Live board
 

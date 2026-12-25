@@ -6,6 +6,10 @@ By default, Tin Can Choir stores messages, replies, turn records, failures and r
 
 `choir board --serve` listens on `127.0.0.1` and has no sign-in. Other programs and users on this computer can open the page. It answers only to `localhost`, `127.0.0.1` and names given with `--allow-host`, so that other websites cannot read it through your browser. The page shows agent names, message IDs, usage and failure details, but no message text. It cannot send messages or change settings.
 
+For a live Claude Code turn, Choir matches the launched process with Claude’s session record by PID, user and process start time. It reads child metadata in the matching profile. Local readers need the same Claude profile as the running agent. A paired worker uses its own default profile. Missing or ambiguous metadata can leave the child list empty.
+
+Each snapshot includes up to 64 children, running first. It contains short identifiers derived from filenames, type and model labels, state and an elapsed time estimate based on file modification time. Custom labels can identify a project. The observer skips transcripts and omits prompts, descriptions, file paths and native session IDs. Worker heartbeats carry these fields to the coordinator in addition to the usual machine observations.
+
 The HTML board is a separate file. Deleting the state directory does not delete exported reports, provider records or files an agent created.
 
 ## Command-line tools

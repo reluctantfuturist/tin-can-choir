@@ -9,6 +9,7 @@ import re
 import secrets
 import sys
 
+from . import subagents
 from .pressure import sample
 from .store import ChoirError, OPERATOR, TurnClosed, iso
 
@@ -39,7 +40,12 @@ def machines(crew, store):
                     workers[name] = dict(json.loads(report), online=0 <= age < 60, seen=seen)
         for name, info in workers.items():
             info.setdefault("machine_id", name)
-            info.update(held=name in held, busy=bool(store.running_turn(name)), queued=store.unread_count(name))
+            turn = store.running_turn(name)
+            if not (turn and info["online"] and turn.lease_until > store.now()
+                    and info.get("subagent_turn") == turn.id):
+                info.pop("subagents", None)
+                info.pop("subagent_turn", None)
+            info.update(held=name in held, busy=bool(turn), queued=store.unread_count(name))
     return workers
 
 
@@ -52,7 +58,9 @@ def by_host(workers):
               "load_1m", "load_5m", "load_15m"}
     for name, info in workers.items():
         group = groups.setdefault(info["machine_id"], {"mailboxes": {}, "observations": {}})
-        group["mailboxes"][name] = {k: v for k, v in info.items() if k in local}
+        mailbox = group["mailboxes"][name] = {k: v for k, v in info.items() if k in local}
+        if info.get("subagents"):
+            mailbox["running_subagents"] = sum(c["state"] == "running" for c in info["subagents"])
         if info.get("seen", "") > group["observations"].get("seen", ""):
             group["observations"] = {k: v for k, v in info.items() if k in shared}
     return groups
@@ -164,7 +172,13 @@ def exchange(crew, store, req):
                 or not all(isinstance(t, str) and NAME.fullmatch(t) for t in req["report"]["tasks"])):
             raise ChoirError("Invalid machine report.")
         machine_id(name, req["report"])
-        db.execute("UPDATE machines SET seen=?,report=? WHERE agent=?", (store.now(), report, name))
+        # Keep child samples outside the hardware report budget. Only a validated
+        # heartbeat can attach them, and only to its own turn.
+        info = dict(req["report"])
+        info.pop("subagents", None)
+        info.pop("subagent_turn", None)
+        if req["op"] != "ping":
+            db.execute("UPDATE machines SET seen=?,report=? WHERE agent=?", (store.now(), json.dumps(info), name))
     if req["op"] == "poll":
         request = req["request"]
         if not re.fullmatch("[a-f0-9]{32}", request):
@@ -196,7 +210,19 @@ def exchange(crew, store, req):
     if turn.agent != name or turn.provider != "machine" or turn.message_ids != [req["message"]]:
         raise ChoirError("Wrong machine turn.")
     if req["op"] == "ping":
-        return {"active": reconnect(store, turn)}
+        if not reconnect(store, turn):
+            return {"active": False}
+        children = subagents.clean(req.get("subagents"))
+        providers = info.get("providers")
+        if children and isinstance(providers, dict):
+            task = store.get(req["message"]).body.partition("\n")[0]
+            if providers.get(task) == "claude":
+                info.update(subagent_turn=turn.id, subagents=children)
+        with store._tx() as db:
+            updated = db.execute("""UPDATE machines SET seen=?,report=? WHERE agent=? AND EXISTS
+                       (SELECT 1 FROM turns WHERE id=? AND state='running')""",
+                       (store.now(), json.dumps(info), name, turn.id))
+            return {"active": updated.rowcount == 1}
     if req["op"] != "result":
         raise ChoirError("Invalid operation.")
     if turn.state == "ok":
