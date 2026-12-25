@@ -1,11 +1,11 @@
-# Run tasks on another machine
+# Run tasks across machines
 
 The coordinator keeps the crew database. A worker connects to it over SSH
 and pulls one brief at a time. A worker address can offer builds, tests,
 renders, or a model CLI. You choose the commands on that machine. Agents see
 task names and the latest capacity readings and decide where to send work.
 
-Both machines need the same version of Choir. Use a trusted SSH account with
+Use the same version of Choir on every machine. Use a trusted SSH account with
 key authentication and a verified host key. Any SSH route works, including a
 LAN or VPN. The worker needs no listening port. The coordinator needs no
 login on the worker.
@@ -32,7 +32,7 @@ command -v choir
 Copy the private pairing ID and the two absolute paths to the worker. The
 pairing ID identifies this mailbox in this database. SSH controls access.
 Keep the ID, machine addresses and configuration outside version control.
-Use separate bindings for different machines and projects.
+Use a separate binding for each mailbox in each project.
 
 ## On the worker
 
@@ -42,10 +42,11 @@ dedicated working copy of the project at the revision you want to build.
 Choir does not copy or update your source tree.
 
 ```toml
-host = "studio"                 # SSH alias
+host = "studio"                 # coordinator SSH alias
 home = "/srv/project/.choir"    # coordinator
 choir = "/opt/bin/choir"        # coordinator executable, optional if on PATH
-name = "laptop"
+name = "laptop"                 # mailbox address
+machine_id = "laptop"           # optional, defaults to the mailbox name
 binding = "paste-the-pairing-id-here"
 workdir = "/work/project"       # worker
 timeout = 3600                  # seconds per task
@@ -88,6 +89,31 @@ The foreground worker checks for mail every ten seconds when idle.
 `--once` handles at most one job and exits. Leave `choir run` running on
 the coordinator to wake agents when a result arrives.
 
+## Add machines and parallel workers
+
+Repeat the pairing steps for each mailbox. For example, a crew with three
+worker machines could have these four addresses.
+
+| Machine | Mailbox | Task |
+| --- | --- | --- |
+| laptop | laptop | check |
+| workstation | workstation | render |
+| build-box | build | build |
+| build-box | review | review |
+
+Run one `choir machine connect` process per mailbox, each with its own
+config, binding and working directory. Set `machine_id = "build-box"` in
+both the `build` and `review` configs. Use a different label for each
+physical machine. The label is visible to the crew. Avoid private hostnames.
+
+`choir machine list --by-host` groups mailboxes by this label. Agents see
+the latest report received for each host, including its timestamp. CPU,
+memory and GPU are shared. Disk space is specific to each working directory.
+Each mailbox has its own queue, connection status and lease. An address
+that hasn't reported yet appears under its own name with no observations.
+Send to the mailbox (`choir send build build`), even when several mailboxes
+share a machine. Choir never moves a brief between addresses automatically.
+
 ## Send work on the coordinator
 
 ```sh
@@ -123,7 +149,7 @@ crew database until you remove the project state.
 
 ## Availability and recovery
 
-- A machine appears offline after 60 seconds without a report. Check
+- A mailbox appears offline after 60 seconds without a report. Check
   `choir machine list` for task names, queue, holds, CPU count, 1/5/15 minute load, RAM,
   memory pressure, swap-out activity,
   disk and available GPU, power and thermal information. Missing readings

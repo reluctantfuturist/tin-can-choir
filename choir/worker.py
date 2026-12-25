@@ -21,7 +21,7 @@ import time
 import tomllib
 
 from .pressure import probe, sample
-from .machines import FRAME, MAX_BYTES, MAX_FILES, NAME
+from .machines import FRAME, MAX_BYTES, MAX_FILES, NAME, machine_id
 from .store import ChoirError, TurnClosed
 
 
@@ -54,7 +54,8 @@ def report(cfg):
                 pass
     readings = sample(cfg.get("_sample"))
     cfg["_sample"] = readings["sampled_at"], readings["swapouts"]
-    return dict(hardware(), tasks=sorted(cfg["tasks"]), providers=cfg.get("providers", {}),
+    return dict(hardware(), machine_id=machine_id(cfg["name"], cfg),
+                tasks=sorted(cfg["tasks"]), providers=cfg.get("providers", {}),
                 free_disk_gib=round(shutil.disk_usage(cfg["workdir"]).free/2**30, 1),
                 power=power, **readings)
 
@@ -69,6 +70,7 @@ def read_config(path):
             or not Path(cfg["workdir"]).is_absolute() or not Path(cfg["workdir"]).is_dir()
             or not NAME.fullmatch(cfg["name"])):
         raise ChoirError("Check the host, name, binding and absolute home and workdir.")
+    machine_id(cfg["name"], cfg)
     tasks = cfg["tasks"]
     if not isinstance(tasks, dict) or not 1 <= len(tasks) <= 32:
         raise ChoirError("List 1 to 32 tasks.")

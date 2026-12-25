@@ -41,6 +41,61 @@ print(sys.stdin.read())
     def poll(self):
         return self.remote(self.cfg, {"op": "poll", "request": secrets.token_hex(16)})
 
+    def test_three_hosts_with_four_independent_mailboxes(self):
+        names = ["build", "review", "workstation", "laptop"]
+        crew = init_home(self.root / "multi", [parse_agent_spec("lead=offline")] +
+                         [parse_agent_spec(f"{n}=machine") for n in names])
+        store = crew.store(clock=lambda: self.now)
+        bindings = {n: m.pair(crew, store, n) for n in names}
+        briefs = {n: store.send("lead", n, "check") for n in names}
+
+        def request(name, op="poll", **payload):
+            report = {"tasks": ["check"], "cpus": 8}
+            if name in ("review", "build"):
+                report.update(machine_id="shared", load_1m=2 if name == "build" else 12)
+            return m.exchange(crew, store, dict(name=name, binding=bindings[name], op=op,
+                              report=report, request=secrets.token_hex(16), **payload))
+
+        jobs = {"review": request("review")}
+        self.now += timedelta(seconds=61)
+        for name in ("build", "laptop", "workstation"):
+            jobs[name] = request(name)
+        store.send("lead", "review", "check")
+        workers = m.machines(crew, store)
+        groups = m.by_host(workers)
+        self.assertEqual(set(groups), {"shared", "laptop", "workstation"})
+        shared = groups["shared"]
+        self.assertEqual(shared["observations"]["load_1m"], 2)
+        slots = shared["mailboxes"]
+        self.assertEqual(set(slots), {"build", "review"})
+        self.assertTrue(slots["build"]["online"])
+        self.assertFalse(slots["review"]["online"])
+        self.assertEqual((slots["review"]["queued"], slots["build"]["queued"]), (1, 0))
+        self.assertTrue(all(w["busy"] for w in workers.values()))
+        self.assertNotIn("cpus", slots["build"])
+        prompt = m.planning(crew, store, "choir")
+        self.assertIn(json.dumps(groups), prompt)
+        self.assertNotIn(bindings["build"], prompt)
+        with self.assertRaises(ChoirError):
+            request("build", "result", **jobs["review"], text="wrong", files={})
+        for name in names:
+            self.assertTrue(request(name, "result", **jobs[name], text=name, files={})["accepted"])
+            self.assertEqual(store.result_for(briefs[name].id).body, name)
+
+    def test_host_labels_are_optional_and_validated(self):
+        with patch.object(worker, "hardware", return_value={}), patch.object(worker, "sample",
+                return_value={"sampled_at": 0, "swapouts": None}):
+            self.assertEqual(worker.report(self.cfg)["machine_id"], "laptop")
+            self.cfg.update(machine_id="build-box")
+            self.assertEqual(worker.report(self.cfg)["machine_id"], "build-box")
+            for invalid in ([], "", "ssh user@host"):
+                self.cfg.update(machine_id=invalid)
+                with self.assertRaises(ChoirError):
+                    worker.report(self.cfg)
+                with self.assertRaises(ChoirError):
+                    m.exchange(self.crew, self.store, dict(name="laptop", binding=self.binding,
+                               op="poll", request=secrets.token_hex(16), report=dict(tasks=[], machine_id=invalid)))
+
     def test_model_task_runs_on_paired_machine_and_returns_to_sender(self):
         self.cfg.update(tasks={"review": [sys.executable, "-c",
                          "import sys;print('reply:',sys.stdin.read(),*sys.argv[1:])"]}, providers={"review": "claude"})

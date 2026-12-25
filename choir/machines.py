@@ -20,6 +20,14 @@ FRAME = 12 * 1024 * 1024
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 
+def machine_id(name, report):
+    # A public label for shared capacity, never an address or credential.
+    label = report.get("machine_id", name)
+    if not isinstance(label, str) or not NAME.fullmatch(label):
+        raise ChoirError("Invalid machine_id. Use a short label like build-box.")
+    return label
+
+
 def machines(crew, store):
     workers = {n: {"online": False} for n, a in crew.agents.items() if a.provider == "machine"}
     if workers:
@@ -30,12 +38,30 @@ def machines(crew, store):
                     age = (store.clock() - datetime.fromisoformat(seen)).total_seconds()
                     workers[name] = dict(json.loads(report), online=0 <= age < 60, seen=seen)
         for name, info in workers.items():
+            info.setdefault("machine_id", name)
             info.update(held=name in held, busy=bool(store.running_turn(name)), queued=store.unread_count(name))
     return workers
 
 
+def by_host(workers):
+    """Keep one whole sample per host, ordered by coordinator receipt time."""
+    groups = {}
+    local = {"online", "seen", "held", "busy", "queued", "tasks", "providers", "free_disk_gib"}
+    shared = {"seen", "os", "arch", "cpus", "ram_gib", "gpu", "power", "cpu_speed_limit_pct",
+              "memory_pressure", "swapouts", "swapout_pages", "sample_seconds", "sampled_at",
+              "load_1m", "load_5m", "load_15m"}
+    for name, info in workers.items():
+        group = groups.setdefault(info["machine_id"], {"mailboxes": {}, "observations": {}})
+        group["mailboxes"][name] = {k: v for k, v in info.items() if k in local}
+        if info.get("seen", "") > group["observations"].get("seen", ""):
+            group["observations"] = {k: v for k, v in info.items() if k in shared}
+    return groups
+
+
 def describe(info):
     parts = ["online" if info["online"] else "offline"]
+    if info.get("machine_id"):
+        parts.append("host " + info["machine_id"])
     if info.get("tasks"):
         labels = info.get("providers")
         parts.append(", ".join(f"{task} ({labels[task]})" if isinstance(labels, dict) and task in labels else task
@@ -57,13 +83,14 @@ def planning(crew, store, command):
     if not workers:
         return ""
     return ("\n\nCoordinator: " + json.dumps(sample()) +
-            "\nMachines (last reported observations): " + json.dumps(workers) +
-            "\nProviders map task names to model tools on that host. Send the task name, a newline and the prompt. Use --model and --effort for provider tasks. "
+            "\nMachines (last reported observations): " + json.dumps(by_host(workers)) +
+            "\nMailboxes on one host share CPU, memory and GPU. Send to a mailbox name. "
+            "Providers map task names to model tools on that host. Send the task name, a newline and the prompt. Use --model and --effort for provider tasks. "
             "Compare 1/5/15 minute load with CPU count, memory pressure, swap activity, CPU limits and queues. "
             "Recheck spikes before expanding work. Missing or stale readings are unknown." +
-            f"\nChoose a machine and task yourself. Use {command} send NAME 'TASK' --parent ID. "
+            f"\nChoose a mailbox and task yourself. Use {command} send MAILBOX 'TASK' --parent ID. "
             "The first line is the exact task name. Optional subsequent lines go to stdin. "
-            "Offline work waits. Check machine list for current availability. "
+            "Offline work waits. Check machine list --by-host for current availability. "
             "Use machine fetch BRIEF_ID DIRECTORY for returned files.")
 
 
@@ -136,6 +163,7 @@ def exchange(crew, store, req):
                 or not isinstance(req["report"].get("tasks"), list)
                 or not all(isinstance(t, str) and NAME.fullmatch(t) for t in req["report"]["tasks"])):
             raise ChoirError("Invalid machine report.")
+        machine_id(name, req["report"])
         db.execute("UPDATE machines SET seen=?,report=? WHERE agent=?", (store.now(), report, name))
     if req["op"] == "poll":
         request = req["request"]
@@ -235,7 +263,8 @@ def command(args):
         if args.action == "pair":
             print(pair(crew, store, args.name))
         elif args.action == "list":
-            print(json.dumps(machines(crew, store), indent=2))
+            workers = machines(crew, store)
+            print(json.dumps(by_host(workers) if args.by_host else workers, indent=2))
         elif args.action == "fetch":
             fetch(store, args.message, args.dest)
         elif args.action == "cancel":
@@ -258,7 +287,8 @@ def add_commands(sub):
     p = sub.add_parser("machine", help="connect a worker over SSH or inspect its tasks")
     p.set_defaults(fn=command)
     modes = p.add_subparsers(dest="action", required=True)
-    modes.add_parser("list", help="show machines and latest capacity")
+    listing = modes.add_parser("list", help="show machines and latest capacity")
+    listing.add_argument("--by-host", action="store_true", help="group mailboxes sharing a machine")
     modes.add_parser("pair", help="print the private link ID").add_argument("name")
     c = modes.add_parser("connect", help="pull tasks from the coordinator")
     c.add_argument("config", type=Path)
