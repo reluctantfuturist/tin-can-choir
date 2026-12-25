@@ -86,7 +86,11 @@ def cmd_report(args):
 
 
 def cmd_send(args):
-    store = _crew(args).store()
+    crew = _crew(args)
+    if args.to in crew.agents and crew.agents[args.to].provider == "machine":
+        if args.kind != "brief":
+            raise ChoirError("Send a task name to a machine. Its command is configured on the worker.")
+    store = crew.store()
     sender = args.sender or _me()
     msg = store.send(sender, args.to, args.body, kind=args.kind, thread=args.thread,
                      parent=args.parent, key=args.key, model=args.model, effort=args.effort,
@@ -493,6 +497,8 @@ def build_parser() -> argparse.ArgumentParser:
         return sp
 
     from .observations import add_commands, add_memory
+    from .machines import add_commands as machine_commands
+    machine_commands(sub)
     add_memory(sub).set_defaults(fn=cmd_memory)
     work, report = add_commands(sub)
     work.set_defaults(fn=cmd_work)

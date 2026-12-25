@@ -17,7 +17,7 @@ NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,31}$")
 # Local subscription lanes, the offline demo, deliberate remote gateways, and
 # the user's own model server.
 KNOWN_PROVIDERS = ("offline", "claude", "codex", "muse", "openrouter", "vercel", "gateway",
-                   "local")
+                   "local", "machine")
 METERED_PROVIDERS = ("openrouter", "vercel", "gateway")
 # Reached over HTTP: text in, text out. These agents have no tools.
 ENDPOINT_PROVIDERS = METERED_PROVIDERS + ("local",)
@@ -194,6 +194,8 @@ def parse_crew(text: str, home: Path) -> Crew:
         for k in base:
             if not isinstance(base[k], str):
                 raise ChoirError(f"agents.{name}.{k} must be a string.")
+        if base["provider"] == "machine" and set(table) != {"provider"}:
+            raise ChoirError(f"Configure tasks for {name} on its machine. Only provider belongs here.")
         for k in LOCAL_KEYS:
             if k not in base:
                 continue
