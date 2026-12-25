@@ -152,7 +152,7 @@ print(sys.stdin.read())
         late = dict(job, op="result", text="late", files={})
         m.cancel(self.crew, self.store, msg.id, "lead")
         self.assertFalse(self.remote(self.cfg, late)["accepted"])
-        self.store.resume("laptop")
+        self.assertNotIn("laptop", self.store.holds())
         self.assertFalse(self.poll())
 
     def test_reject_cross_machine_result_and_unsafe_files(self):
@@ -275,6 +275,75 @@ build = ["make"]
         cfg.write_text(cfg.read_text().replace('"studio"', '"-unexpected"'))
         with self.assertRaises(ChoirError):
             worker.read_config(cfg)
+
+    def test_revoked_heartbeat_stops_group_and_preserves_output(self):
+        msg = self.store.send("lead", "laptop", "build")
+        self.cfg["tasks"]["build"] = [sys.executable, "-c",
+            "import os,pathlib,time; pathlib.Path(os.environ['CHOIR_ARTIFACTS'],'partial').write_text('part');"
+            "time.sleep(1); pathlib.Path('finished').touch()"]
+        self.cfg["timeout"] = 3
+        wait = subprocess.Popen.wait
+
+        def short_wait(proc, timeout=None):
+            return wait(proc, min(timeout, .1) if timeout else timeout)
+
+        def revoke(cfg, req):
+            self.assertNotEqual(req["op"], "result")
+            if req["op"] == "ping":
+                if not list(self.root.glob("retained-*/partial")):
+                    return {"active": True}
+                self.now += timedelta(seconds=m.LEASE+1)
+                self.store.expire_stale()
+                self.store.resume("laptop")
+            return self.remote(cfg, req)
+
+        with patch.object(subprocess.Popen, "wait", short_wait), patch.object(sys, "stderr"):
+            self.assertTrue(worker.cycle(self.cfg, self.pending, revoke))
+        self.assertFalse((self.root / "finished").exists())
+        self.assertFalse(self.pending.exists())
+        rejected, = self.root.glob("rejected-*.json")
+        self.assertEqual(json.loads(rejected.read_text())["message"], msg.id)
+        self.assertTrue(list(self.root.glob("retained-*/partial")))
+        self.assertEqual(self.poll()["message"], msg.id)
+
+    def test_cancel_releases_only_the_held_brief(self):
+        first, other, last = [self.store.send("lead", "laptop", f"render\n{i}") for i in range(3)]
+        job = self.poll()
+        self.now += timedelta(seconds=m.LEASE+1)
+        self.store.expire_stale()
+        m.cancel(self.crew, self.store, other.id, "lead")
+        self.assertIn("laptop", self.store.holds())
+        self.assertFalse(self.poll())
+        m.cancel(self.crew, self.store, first.id, "lead")
+        self.assertNotIn("laptop", self.store.holds())
+        self.assertEqual(self.poll()["message"], last.id)
+        self.assertFalse(self.remote(self.cfg, dict(job, op="ping"))["active"])
+        self.assertFalse(self.remote(self.cfg, dict(job, op="result", text="late", files={}))["accepted"])
+        self.assertIn("cancelled", self.store.result_for(first.id).body)
+
+    def test_maximum_configured_report_round_trip(self):
+        names = [f"task{i:02}" + "x"*122 for i in range(32)]
+        cfg = self.root/"worker.toml"
+        cfg.write_text(f'host="studio"\nhome="/repo"\nname="laptop"\nworkdir={json.dumps(str(self.root))}\n'
+                       f'binding="{self.binding}"\n[tasks]\n' +
+                       "".join(f'{t}=["run"]\n' for t in names) + "[providers]\n" +
+                       "".join(f'{t}="{t}"\n' for t in names))
+        cfg.chmod(0o600)
+        with patch.object(worker, "hardware", return_value={"gpu": "A"*80}):
+            report = worker.report(worker.read_config(cfg))
+        self.assertGreater(len(json.dumps(report)), 8192)
+
+        def send(op, **payload):
+            return m.exchange(self.crew, self.store, dict(op=op, name="laptop", binding=self.binding,
+                                                         report=report, **payload))
+        msg = self.store.send("lead", "laptop", names[0])
+        job = send("poll", request=secrets.token_hex(16))
+        self.assertEqual(job["message"], msg.id)
+        self.assertTrue(send("ping", **job)["active"])
+        self.assertTrue(send("result", text="done", files={}, **job)["accepted"])
+        report["gpu"] = "x"*65536
+        with self.assertRaises(ChoirError):
+            send("poll", request=secrets.token_hex(16))
 
     def test_ping_error_keeps_output(self):
         folder = self.root / "output"

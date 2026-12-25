@@ -129,14 +129,18 @@ crew database until you remove the project state.
   disk and available GPU, power and thermal information. Missing readings
   appear as null. Hardware hints never route work automatically.
 - Queued work waits. To move a queued task, run `choir machine cancel BRIEF_ID`
-  before sending it elsewhere. Cancellation does not kill running processes.
+  before sending it elsewhere. You can cancel a queued or expired brief.
+  Cancelling the expired brief releases its mailbox for the next job.
 - Running workers renew a five-minute lease. If it expires, the crew holds the
   mailbox and notifies the sender. Leave the hold in place to allow the same
   worker to reconnect. It can return a saved result without repeating the task.
 - Check for partial work before using `choir resume laptop`. Resuming allows
   a new attempt and closes the old one. A disconnected worker may still be
-  working. Late results after cancellation or resume stay in a private
-  `rejected-*.json` file beside the worker's pending state.
+  working. The worker stops the task's process group when a heartbeat
+  confirms the attempt has closed. A network error alone leaves it running.
+  Rejected output stays in a private `rejected-*.json` file beside the
+  worker's pending state. For interrupted tasks it names the directory
+  containing any partial files.
 - If the worker restarts after recording that execution may have started,
   it reports an unknown outcome instead of replaying the command.
   Check the working copy and the named artifact directory before retrying.

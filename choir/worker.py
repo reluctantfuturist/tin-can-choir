@@ -22,7 +22,7 @@ import tomllib
 
 from .pressure import probe, sample
 from .machines import FRAME, MAX_BYTES, MAX_FILES, NAME
-from .store import ChoirError
+from .store import ChoirError, TurnClosed
 
 
 @lru_cache
@@ -164,6 +164,7 @@ def execute(cfg, body, folder, ping=lambda: None, *, model=None, effort=None):
                                     pass_fds=cfg.get("_locks", ()))
         except OSError as exc:
             return f"Could not start {task} ({type(exc).__name__}).", {}
+        revoked = False
         deadline = time.monotonic() + cfg.get("timeout", 3600)
         try:
             while True:
@@ -176,9 +177,14 @@ def execute(cfg, body, folder, ping=lambda: None, *, model=None, effort=None):
                         text = f"{task} timed out"
                         break
                     try:
-                        ping()
+                        active = ping()
                     except (OSError, ValueError, ChoirError):
                         print("Heartbeat failed. Retaining task output locally.", file=sys.stderr)
+                        continue
+                    if active is False:
+                        revoked = True
+                        text = f"{task} revoked. Partial artifacts kept in {folder.name}."
+                        break
         finally:
             if proc.returncode is None:
                 try:
@@ -189,6 +195,8 @@ def execute(cfg, body, folder, ping=lambda: None, *, model=None, effort=None):
         size = log.tell()
         log.seek(max(0, size - 16384))
         text += (" (last 16 KiB)" if size > 16384 else "") + "\n" + log.read(16384).decode(errors="replace")
+        if revoked:
+            raise TurnClosed(text)
         try:
             return text, artifacts(folder)
         except (OSError, ChoirError) as exc:
@@ -218,21 +226,33 @@ def cycle(cfg, pending, call=ssh):
         folder = Path(tempfile.mkdtemp(prefix="retained-", dir=pending.parent))
         save(pending, dict(ids, op="result", files={},
                            text=f"Worker interrupted. Task may still be running. Check {folder.name} before retrying."))
-        text, files = execute(cfg, job["body"], folder, lambda: call(cfg, dict(ids, op="ping")),
-                              model=job.get("model"), effort=job.get("effort"))
+
+        def ping():
+            return call(cfg, dict(ids, op="ping")).get("active")
+
+        try:
+            text, files = execute(cfg, job["body"], folder, ping,
+                                  model=job.get("model"), effort=job.get("effort"))
+        except TurnClosed as exc:
+            save(pending, dict(ids, op="result", text=str(exc), files={}))
+            return reject(pending)
         request = dict(ids, op="result", text=text, files=files or {})
         save(pending, request)
         if files is not None:
             shutil.rmtree(folder, ignore_errors=True)
     answer = call(cfg, request)
     if answer.get("accepted") is False:
-        saved = pending.with_name("rejected-" + secrets.token_hex(12) + ".json")
-        pending.rename(saved)
-        print(f"Turn closed. Late result retained at {saved}.", file=sys.stderr)
-    elif answer.get("accepted") is True:
-        pending.unlink()
-    else:
+        return reject(pending)
+    if answer.get("accepted") is not True:
         raise ConnectionError("Missing result acknowledgement")
+    pending.unlink()
+    return True
+
+
+def reject(pending):
+    saved = pending.with_name("rejected-" + secrets.token_hex(12) + ".json")
+    pending.rename(saved)
+    print(f"Turn closed. Partial or late result retained at {saved}.", file=sys.stderr)
     return True
 
 

@@ -13,6 +13,7 @@ from .pressure import sample
 from .store import ChoirError, OPERATOR, TurnClosed, iso
 
 LEASE = 300
+MAX_REPORT = 16 * 1024  # 32 tasks x three 128-byte names (task, provider key and label), plus telemetry
 MAX_FILES = 16
 MAX_BYTES = 8 * 1024 * 1024
 FRAME = 12 * 1024 * 1024
@@ -131,7 +132,7 @@ def exchange(crew, store, req):
         if not row or not secrets.compare_digest(row[0], req["binding"]):
             raise ChoirError("Wrong project or machine binding.")
         report = json.dumps(req["report"])
-        if (len(report) > 8192 or not isinstance(req["report"], dict)
+        if (len(report) > MAX_REPORT or not isinstance(req["report"], dict)
                 or not isinstance(req["report"].get("tasks"), list)
                 or not all(isinstance(t, str) and NAME.fullmatch(t) for t in req["report"]["tasks"])):
             raise ChoirError("Invalid machine report.")
@@ -209,6 +210,15 @@ def cancel(crew, store, message, sender, turn_id=None):
         if not db.execute("UPDATE deliveries SET state='done' WHERE message_id=? AND state='unread'",
                           (msg.id,)).rowcount:
             raise ChoirError("Only queued work can be cancelled. Check the running turn.")
+        # An expired task owns its hold. Cancelling a different queued
+        # brief must leave that task eligible for reconnect.
+        held = db.execute("""
+            SELECT t.message_ids FROM holds h JOIN failures f ON f.id=h.failure_id
+            JOIN turns t ON t.id=f.turn_id
+            WHERE h.agent=? AND t.agent=h.agent AND t.provider='machine'
+        """, (msg.recipient,)).fetchone()
+        if held and json.loads(held[0]) == [msg.id]:
+            db.execute("DELETE FROM holds WHERE agent=?", (msg.recipient,))
         store._reply(db, msg, "Machine assignment cancelled. Check for partial work before retrying.", True)
 
 
