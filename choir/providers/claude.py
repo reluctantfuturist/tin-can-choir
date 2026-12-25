@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import json
 
-from .. import quota
+from .. import quota, subagents
 from ..identity import HOME_ENV
 
 from .base import (ProviderStatus, TurnRequest, TurnResult, bus_command, classify,
@@ -129,7 +129,7 @@ class ClaudeProvider:
         if not b:
             return missing_result(self.cli)
         res = run_cli(self.argv(b, req), cwd=req.workdir, env=req.env, stdin=req.prompt,
-                      timeout_s=req.timeout_s, withhold=req.withhold_env)
+                      timeout_s=req.timeout_s, withhold=req.withhold_env, track=subagents.track)
         if req.env.get(HOME_ENV):
             quota.observe_claude(req.env[HOME_ENV], res.stdout)
         common = from_process(res, req.timeout_s, "claude")

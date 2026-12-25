@@ -26,6 +26,7 @@ import shutil
 import signal
 import subprocess
 import sys
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -224,7 +225,7 @@ class Completed:
 
 
 def run_cli(argv: list[str], *, cwd: str | None = None, env: dict | None = None,
-            stdin: str | None = None, timeout_s: float = 600, withhold=()) -> Completed:
+            stdin: str | None = None, timeout_s: float = 600, withhold=(), track=None) -> Completed:
     """Run once with a scrubbed environment (see ``child_env``). On timeout
     the whole process group is stopped."""
     full_env = child_env(env, withhold)
@@ -240,7 +241,8 @@ def run_cli(argv: list[str], *, cwd: str | None = None, env: dict | None = None,
     except PermissionError:
         return Completed(None, "", "", missing=True)
     try:
-        out, err = proc.communicate(stdin, timeout=timeout_s)
+        with track(full_env, proc.pid) if track else nullcontext():
+            out, err = proc.communicate(stdin, timeout=timeout_s)
         return Completed(proc.returncode, out or "", err or "")
     except subprocess.TimeoutExpired:
         _kill_group(proc)

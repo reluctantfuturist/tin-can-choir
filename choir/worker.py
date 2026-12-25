@@ -20,6 +20,7 @@ import tempfile
 import time
 import tomllib
 
+from . import subagents
 from .pressure import probe, sample
 from .machines import FRAME, MAX_BYTES, MAX_FILES, NAME, machine_id
 from .store import ChoirError, TurnClosed
@@ -135,7 +136,7 @@ def artifacts(folder):
     return files
 
 
-def execute(cfg, body, folder, ping=lambda: None, *, model=None, effort=None):
+def execute(cfg, body, folder, ping=lambda **kw: None, *, model=None, effort=None):
     task, _, stdin = body.partition("\n")
     argv = cfg["tasks"].get(task)
     if not argv:
@@ -179,7 +180,12 @@ def execute(cfg, body, folder, ping=lambda: None, *, model=None, effort=None):
                         text = f"{task} timed out"
                         break
                     try:
-                        active = ping()
+                        if cfg.get("providers", {}).get(task) == "claude":
+                            # Match the child environment, which uses the default profile.
+                            rows = subagents.observe(proc.pid, profile=Path.home() / ".claude")
+                            active = ping(subagents=rows)
+                        else:
+                            active = ping()
                     except (OSError, ValueError, ChoirError):
                         print("Heartbeat failed. Retaining task output locally.", file=sys.stderr)
                         continue
@@ -229,8 +235,8 @@ def cycle(cfg, pending, call=ssh):
         save(pending, dict(ids, op="result", files={},
                            text=f"Worker interrupted. Task may still be running. Check {folder.name} before retrying."))
 
-        def ping():
-            return call(cfg, dict(ids, op="ping")).get("active")
+        def ping(**observations):
+            return call(cfg, dict(ids, op="ping", **observations)).get("active")
 
         try:
             text, files = execute(cfg, job["body"], folder, ping,
