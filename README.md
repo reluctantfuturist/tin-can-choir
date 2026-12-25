@@ -175,6 +175,14 @@ Prime Radiant licenses its generated data and original synthesis under [CC BY 4.
 
 `choir uninstall` previews the project data that would be deleted. `choir uninstall --yes` removes the state directory, including agent configuration and message history. To remove the installed package, run `python -m pip uninstall tin-can-choir` in the virtual environment.
 
+## License
+
+Tin Can Choir is source-available under the [MIT + NO CLAUDE License (MITNC-1.0)](https://github.com/reluctantfuturist/tin-can-choir/blob/main/LICENSE). It gives everyone MIT-style permissions except Anthropic, PBC and the related parties defined in Section 2. Copies and derivative works must keep that exclusion. Because it excludes a named company, it is not an open source license under the [Open Source Definition](https://opensource.org/osd).
+
+You can still use Tin Can Choir with Claude Code for your own work. Section 2(c) leaves the choice of tools to you and gives Anthropic no rights to the code.
+
+Version 0.2.0 and earlier remain available under the [Apache License 2.0](https://github.com/reluctantfuturist/tin-can-choir/blob/main/LICENSE-APACHE.txt). Third-party material keeps its own terms.
+
 ## Reference
 
-[Website](https://tincanchoir.com/) · [Architecture](https://github.com/reluctantfuturist/tin-can-choir/blob/main/docs/architecture.md) · [Provider access](https://github.com/reluctantfuturist/tin-can-choir/blob/main/docs/trust.md) · [Changelog](https://github.com/reluctantfuturist/tin-can-choir/blob/main/CHANGELOG.md) · [Apache 2.0 license](https://github.com/reluctantfuturist/tin-can-choir/blob/main/LICENSE)
+[Website](https://tincanchoir.com/) · [Architecture](https://github.com/reluctantfuturist/tin-can-choir/blob/main/docs/architecture.md) · [Provider access](https://github.com/reluctantfuturist/tin-can-choir/blob/main/docs/trust.md) · [Changelog](https://github.com/reluctantfuturist/tin-can-choir/blob/main/CHANGELOG.md) · [License](https://github.com/reluctantfuturist/tin-can-choir/blob/main/LICENSE)

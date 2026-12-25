@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Changed the license from Apache 2.0 to the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE), which excludes Anthropic, PBC. Version 0.2.0 and earlier remain available under Apache 2.0.
+
 ## 0.2.0 (2026-12-20)
 
 - Added optional upstream model and quantization labels for local agents. You can filter assessments by variant with `choir memory`.

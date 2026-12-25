@@ -32,7 +32,7 @@ jobs:
           python - <<'PY'
           import glob, zipfile
           names = zipfile.ZipFile(glob.glob("dist/*.whl")[0]).namelist()
-          need = ["choir/board_style.css", "THIRD_PARTY_NOTICES.md", "LICENSE"]
+          need = ["choir/board_style.css", "THIRD_PARTY_NOTICES.md", "LICENSE", "LICENSE-APACHE.txt"]
           missing = [n for n in need if not any(x.endswith(n) for x in names)]
           assert not missing, f"wheel is missing {missing}"
           print("wheel contents ok")
