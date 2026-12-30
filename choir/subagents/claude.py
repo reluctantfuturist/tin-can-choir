@@ -1,56 +1,29 @@
-"""Live Claude Code children. Read only process records and child metadata."""
-from contextlib import contextmanager, suppress
+"""Claude Code children.
+
+Claude Code keeps a record per running process in ``<profile>/sessions/<pid>.json``
+and one ``agent-*.meta.json`` per subagent in
+``<profile>/projects/<project>/<session>/subagents/``. Neither is a documented
+interface. Unknown fields are ignored and missing ones fall back to "Agent",
+"model unknown" or state "unknown"; a missing or changed layout shows no children.
+"""
 import hashlib
-import json
 import os
 from pathlib import Path
-import re
-import stat
 import subprocess
 import time
 
-from .identity import HOME_ENV
+from . import LABEL, _read, ordered
 
-MAX_RECORD = 65536
-LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
-
-
-def _read(path):
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
-        st = os.fstat(f.fileno())
-        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_size > MAX_RECORD:
-            return {}, 0
-        data = json.loads(f.read(MAX_RECORD + 1))
-        return (data if isinstance(data, dict) else {}), int(st.st_mtime)
+NAME = "Claude"
 
 
-@contextmanager
-def track(env, pid):
-    """Expose only the launched process to other local Choir readers."""
-    turn = env.get("CHOIR_TURN", "")
-    if not env.get(HOME_ENV) or not re.fullmatch(r"t_[0-9a-f]{22}", turn):
-        yield
-        return
-    path = Path(env[HOME_ENV]) / (turn + ".pid")
-    try:
-        with path.open("x") as f:
-            json.dump({"pid": pid}, f)
-    except OSError:
-        yield
-        return
-    try:
-        yield
-    finally:
-        with suppress(OSError):
-            path.unlink(missing_ok=True)
+def default_profile():
+    """The profile a worker's task uses: its environment has no CLAUDE_CONFIG_DIR."""
+    return Path.home() / ".claude"
 
 
-def local(home, turn):
-    try:
-        record, created = _read(home / (turn + ".pid"))
-        return observe(record.get("pid"), created)
-    except (OSError, ValueError, RecursionError):
-        return []
+def task_cwd(argv, workdir):
+    return workdir
 
 
 def _matches(pid, record):
@@ -64,30 +37,6 @@ def _matches(pid, record):
     # Some native installations run a versioned binary under a Claude directory.
     return (len(parts) == 7 and parts[0] == str(os.getuid()) and
             parts[1:6] == start.split() and "claude" in parts[6].lower())
-
-
-def _label(value, default):
-    return value if isinstance(value, str) and LABEL.fullmatch(value) else default
-
-
-def clean(rows):
-    """Apply the same small public schema on both sides of the SSH link."""
-    out = []
-    if not isinstance(rows, list):
-        return out
-    for row in rows[:64]:
-        if not isinstance(row, dict) or row.get("state") not in ("running", "finished", "unknown"):
-            continue
-        key = row.get("id")
-        if not isinstance(key, str) or not re.fullmatch("[a-f0-9]{12}", key):
-            continue
-        item = dict(id=key, kind=_label(row.get("kind"), "Agent"),
-                    model=_label(row.get("model"), None), state=row["state"])
-        age = row.get("elapsed_s")
-        if item["state"] == "running" and type(age) is int and 0 <= age < 2**31:
-            item["elapsed_s"] = age
-        out.append(item)
-    return out
 
 
 def children(folder, now):
@@ -109,15 +58,15 @@ def children(folder, now):
         rows.append(dict(id=hashlib.blake2s(path.name.encode(), digest_size=6).hexdigest(),
                          kind=data.get("agentType"), model=data.get("model"), state=state,
                          elapsed_s=max(0, now - modified)))
-    return clean(sorted(rows, key=lambda r: (r["state"] != "running", r["elapsed_s"], r["id"])))
+    return ordered(rows)
 
 
-def observe(pid, launched=None, *, profile=None):
-    """Skip missing or ambiguous matches, including recycled PIDs."""
+def observe(pid, launched=None, *, profile=None, cwd=None):
+    """Skip missing or ambiguous matches, including recycled PIDs. ``cwd`` is unused."""
     if type(pid) is not int or pid <= 0:
         return []
     try:
-        root = profile or Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+        root = profile or Path(os.environ.get("CLAUDE_CONFIG_DIR") or default_profile())
         sessions, projects = root / "sessions", root / "projects"
         if sessions.is_symlink() or projects.is_symlink():
             return []

@@ -68,14 +68,16 @@ def snapshot(crew: Crew, store: Store, *, turns: int = 15, failures: int = 10,
         if feats is None:
             feats = {"metered": a.metered, "remote": a.metered}
         lane, metered = lane_label(a.provider, feats)
-        children = []
+        children, source = [], None
         if running and not lapsed:
-            if running.provider == "claude":
-                children = subagents.local(crew.home, running.id)
-            elif running.provider == "machine" and workers.get(name, {}).get("subagent_turn") == running.id:
-                children = workers[name]["subagents"]
+            if running.provider == "machine":
+                info = workers.get(name, {})
+                if info.get("subagent_turn") == running.id:
+                    children, source = info["subagents"], info.get("subagent_provider", "claude")
+            else:
+                children, source = subagents.local(crew.home, running.id, running.provider), running.provider
         agents.append({
-            **({"subagents": children} if children else {}),
+            **({"subagents": children, "subagent_provider": source} if children else {}),
             "name": name, "provider": a.provider, "metered": metered,
             "api_key_env": a.api_key_env if metered else None,   # the NAME only
             "model": requested.get("model", a.model),
@@ -137,6 +139,11 @@ def observed(snap: dict) -> dict:
             for a in snap["agents"]}
 
 
+def _children_of(a):
+    found = subagents.reader(a.get("subagent_provider"))
+    return found.NAME if found else "Native"
+
+
 def _child_label(child):
     parts = [child["kind"], child["id"][:6], child["model"] or "model unknown"]
     if "elapsed_s" in child:
@@ -159,7 +166,7 @@ def render_text(snap: dict) -> str:
         else:
             out.append(line + f"   model: {model}   effort: {a['effort'] or 'default'}   access: {a['lane']}")
         for child in a.get("subagents", []):
-            out.append(f"      Claude subagent · {child['state']} · {_child_label(child)}")
+            out.append(f"      {_children_of(a)} subagent · {child['state']} · {_child_label(child)}")
         if a["provider"] == "machine":
             continue
         if a["metered"]:
@@ -277,7 +284,7 @@ def _agent(a: dict) -> str:
     if children := a.get("subagents"):
         active = sum(c["state"] == "running" for c in children)
         summary = f'<small class="meter">Subagents · {active} of {len(children)} running</small>'
-        info.append("<p>Claude subagents</p>")
+        info.append(f"<p>{_e(_children_of(a))} subagents</p>")
         for child in children:
             info.append(f'<p>{_badge(child["state"])} {_e(_child_label(child))}</p>')
     if a.get("requested"):

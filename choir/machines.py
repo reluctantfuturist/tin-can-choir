@@ -14,6 +14,8 @@ from .pressure import sample
 from .store import ChoirError, OPERATOR, TurnClosed, iso
 
 LEASE = 300
+# Child samples ride on heartbeats only, never in the stored hardware report.
+SAMPLE_KEYS = ("subagents", "subagent_turn", "subagent_provider")
 MAX_REPORT = 16 * 1024  # 32 tasks x three 128-byte names (task, provider key and label), plus telemetry
 MAX_FILES = 16
 MAX_BYTES = 8 * 1024 * 1024
@@ -43,8 +45,8 @@ def machines(crew, store):
             turn = store.running_turn(name)
             if not (turn and info["online"] and turn.lease_until > store.now()
                     and info.get("subagent_turn") == turn.id):
-                info.pop("subagents", None)
-                info.pop("subagent_turn", None)
+                for key in SAMPLE_KEYS:
+                    info.pop(key, None)
             info.update(held=name in held, busy=bool(turn), queued=store.unread_count(name))
     return workers
 
@@ -175,8 +177,8 @@ def exchange(crew, store, req):
         # Keep child samples outside the hardware report budget. Only a validated
         # heartbeat can attach them, and only to its own turn.
         info = dict(req["report"])
-        info.pop("subagents", None)
-        info.pop("subagent_turn", None)
+        for key in SAMPLE_KEYS:
+            info.pop(key, None)
         if req["op"] != "ping":
             db.execute("UPDATE machines SET seen=?,report=? WHERE agent=?", (store.now(), json.dumps(info), name))
     if req["op"] == "poll":
@@ -216,8 +218,9 @@ def exchange(crew, store, req):
         providers = info.get("providers")
         if children and isinstance(providers, dict):
             task = store.get(req["message"]).body.partition("\n")[0]
-            if providers.get(task) == "claude":
-                info.update(subagent_turn=turn.id, subagents=children)
+            if subagents.reader(providers.get(task)):
+                info.update(subagent_turn=turn.id, subagents=children,
+                            subagent_provider=providers[task])
         with store._tx() as db:
             updated = db.execute("""UPDATE machines SET seen=?,report=? WHERE agent=? AND EXISTS
                        (SELECT 1 FROM turns WHERE id=? AND state='running')""",

@@ -109,6 +109,8 @@ class ClaudeProvider:
                  "Runs with your normal Claude Code permission settings. The only added "
                  "rule allows the bus command so the agent can reply.",
                  withheld_note("claude"),
+                 "Subagents are read from Claude Code's undocumented session metadata. "
+                 "A Claude Code update can hide them; turns still run.",
                  selection_note()]
         if not features["noninteractive"]:
             notes.append("This version's help does not list --print; turns are unsupported.")
@@ -129,7 +131,7 @@ class ClaudeProvider:
         if not b:
             return missing_result(self.cli)
         res = run_cli(self.argv(b, req), cwd=req.workdir, env=req.env, stdin=req.prompt,
-                      timeout_s=req.timeout_s, withhold=req.withhold_env, track=subagents.track)
+                      timeout_s=req.timeout_s, withhold=req.withhold_env, track=subagents.tracker("claude"))
         if req.env.get(HOME_ENV):
             quota.observe_claude(req.env[HOME_ENV], res.stdout)
         common = from_process(res, req.timeout_s, "claude")
