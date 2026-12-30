@@ -29,4 +29,4 @@ Run the tests before opening a pull request. Add or update tests for behavior yo
 
 ## License
 
-Contributions are licensed under the Apache License 2.0, the same license as the project. See `LICENSE`.
+Contributions are licensed under the MIT + NO CLAUDE License (MITNC-1.0), the same license as the project. See `LICENSE`. Contributions included in version 0.2.0 and earlier were made under the Apache License 2.0. See `LICENSE-APACHE.txt`.
