@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 
+from .. import subagents
 from .base import (ProviderStatus, TurnRequest, TurnResult, classify, find_binary,
                    first_version, from_process, iso, missing_result, probe, redact,
                    run_cli, selection_note, withheld_note)
@@ -130,6 +131,8 @@ class MuseProvider:
                  "may need your approval settings; otherwise the final message is "
                  "delivered as the reply.",
                  withheld_note("muse"),
+                 "Subagents use Muse session locks and local log metadata. "
+                 "Missing logs or a changed layout can hide children.",
                  selection_note()]
         if features["capacity_report"]:
             notes.insert(0, "Reports allowance (short window and weekly, percent used and "
@@ -171,7 +174,8 @@ class MuseProvider:
         if not b:
             return missing_result(self.cli)
         res = run_cli(self.argv(b, req), cwd=req.workdir, env=req.env,
-                      timeout_s=req.timeout_s, withhold=req.withhold_env)
+                      timeout_s=req.timeout_s, withhold=req.withhold_env,
+                      track=subagents.tracker("muse"))
         common = from_process(res, req.timeout_s, "muse")
         if common:
             return common

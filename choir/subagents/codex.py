@@ -29,7 +29,6 @@ Codex has no record that maps a PID to a thread. The parent is the one
 non-archived ``exec`` thread in the agent's working folder that was created
 after the process started. If several threads match a turn, the reader skips it.
 """
-import calendar
 from contextlib import closing
 import hashlib
 import os
@@ -40,7 +39,7 @@ import stat
 import subprocess
 import time
 
-from . import ordered
+from . import ordered, process_start
 
 NAME = "Codex"
 STATE_FILE = re.compile(r"state_(\d{1,4})\.sqlite")
@@ -136,17 +135,6 @@ def diagnose(profile=None):
             "update can hide them; turns still run.")
 
 
-def _started(pid):
-    """Process start time in epoch seconds, if it runs as this user."""
-    ps = subprocess.run(["ps", "-p", str(pid), "-o", "uid=,lstart="],
-                        capture_output=True, text=True, timeout=1,
-                        env={"PATH": "/bin:/usr/bin", "TZ": "UTC", "LC_ALL": "C"})
-    parts = ps.stdout.split()
-    if len(parts) != 6 or parts[0] != str(os.getuid()):
-        return None
-    return calendar.timegm(time.strptime(" ".join(parts[1:]), "%a %b %d %H:%M:%S %Y"))
-
-
 def children(db, parent, now):
     rows = []
     for child, status, role, model, created, updated in db.execute(
@@ -168,7 +156,7 @@ def observe(pid, launched=None, *, profile=None, cwd=None):
     if type(pid) is not int or pid <= 0 or not isinstance(cwd, str):
         return []
     try:
-        started = _started(pid)
+        started = process_start(pid)
         # A marker left by a crash can name a PID that was reused later.
         if started is None or (launched is not None and started > launched + SLACK_S):
             return []

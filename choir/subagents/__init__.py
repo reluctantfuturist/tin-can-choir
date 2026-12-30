@@ -10,17 +10,31 @@ these formats is documented, and a new CLI version can change them without
 notice. Readers check what they read and return no rows when the layout is
 not the one they know. They never guess.
 """
+import calendar
 from contextlib import contextmanager, suppress
 import json
 import os
 from pathlib import Path
 import re
 import stat
+import subprocess
+import time
 
 from ..identity import HOME_ENV
 
 MAX_RECORD = 65536
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+
+
+def process_start(pid):
+    """Process start time in epoch seconds, if it runs as this user."""
+    ps = subprocess.run(["ps", "-p", str(pid), "-o", "uid=,lstart="],
+                        capture_output=True, text=True, timeout=1,
+                        env={"PATH": "/bin:/usr/bin", "TZ": "UTC", "LC_ALL": "C"})
+    parts = ps.stdout.split()
+    if len(parts) != 6 or parts[0] != str(os.getuid()):
+        return None
+    return calendar.timegm(time.strptime(" ".join(parts[1:]), "%a %b %d %H:%M:%S %Y"))
 
 
 def _read(path):
@@ -113,6 +127,6 @@ def ordered(rows):
     return clean(sorted(rows, key=lambda r: (r["state"] != "running", r["elapsed_s"], r["id"])))
 
 
-from . import claude, codex  # noqa: E402  (readers import the helpers above)
+from . import claude, codex, muse  # noqa: E402  (readers import the helpers above)
 
-READERS = {"claude": claude, "codex": codex}
+READERS = {"claude": claude, "codex": codex, "muse": muse}

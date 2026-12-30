@@ -111,7 +111,7 @@ class Subagents(unittest.TestCase):
 
     def test_registry_and_marker_provider(self):
         self.assertIs(subagents.reader("claude"), subagents.claude)
-        for name in ("muse", "offline", "machine", None):
+        for name in ("local", "offline", "machine", None):
             self.assertIsNone(subagents.reader(name))
         turn = "t_" + "b"*22
         marker = self.crew.home / (turn + ".pid")
@@ -187,7 +187,7 @@ class Subagents(unittest.TestCase):
         self.assertFalse(exchange("ping", **job, subagents=rows)["active"])
         self.assertEqual(agent()["subagents"], [])
         self.assertTrue(exchange("ping", **new, subagents=rows)["active"])
-        report["providers"] = {"review": "muse"}
+        report["providers"] = {"review": "local"}
         self.assertTrue(exchange("ping", **new, subagents=rows)["active"])
         self.assertEqual(agent()["subagents"], [])
         report["providers"] = {"review": "claude"}
@@ -195,7 +195,7 @@ class Subagents(unittest.TestCase):
         self.assertTrue(exchange("result", **new, text="done", files={})["accepted"])
         self.assertEqual(agent()["subagents"], [])
 
-    def test_only_claude_worker_heartbeats_include_children(self):
+    def test_worker_without_reader_skips_child_samples(self):
         calls = []
         def call(cfg, req):
             calls.append(req)
@@ -205,7 +205,7 @@ class Subagents(unittest.TestCase):
         cfg = dict(tasks={"task": [sys.executable, "-c", "print(1)"]}, workdir=str(self.root))
         rows = [{"id": "1"*12, "kind": "Plan", "model": None, "state": "running"}]
         with patch.object(subagents.claude, "observe", return_value=rows) as probe:
-            for provider in ("claude", "muse"):
+            for provider in ("claude", "local"):
                 cfg["providers"] = {"task": provider}
                 with patch("subprocess.Popen") as launch:
                     proc = launch.return_value
