@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from unittest.mock import patch
 
 from choir import board, machines, subagents, worker
@@ -65,6 +66,7 @@ class Subagents(unittest.TestCase):
             self.assertIsNone(finished["model"])
             self.assertIn("Subagents · 1 of 2 running", board.render_html(snap))
             self.assertIn("Claude subagent · running · Explore", board.render_text(snap))
+            self.assertEqual(snap["agents"][0]["subagent_provider"], "claude")
             for secret in ("private-", "Other", "description", "sessionId"):
                 self.assertNotIn(secret, json.dumps(snap))
             first.write_text('{"agentType":"Explore","finished":true}')
@@ -87,6 +89,27 @@ class Subagents(unittest.TestCase):
         self.assertNotIn("subagents", agent)
         self.assertEqual(agent["usage"], {"input_tokens": 7})
 
+    def test_registry_and_marker_provider(self):
+        self.assertIs(subagents.reader("claude"), subagents.claude)
+        for name in ("muse", "offline", "machine", None):
+            self.assertIsNone(subagents.reader(name))
+        turn = "t_" + "b"*22
+        marker = self.crew.home / (turn + ".pid")
+        rows = [dict(id="2"*12, kind="Plan", model=None, state="running")]
+        with patch.object(subagents.claude, "observe", return_value=rows) as probe:
+            with subagents.tracker("claude", str(self.root))(
+                    dict(CHOIR_HOME=str(self.crew.home), CHOIR_TURN=turn), 55):
+                record = json.loads(marker.read_text())
+                self.assertEqual(record, dict(pid=55, provider="claude", cwd=str(self.root)))
+                self.assertEqual(subagents.local(self.crew.home, turn, "claude"), rows)
+                self.assertEqual(subagents.local(self.crew.home, turn, "muse"), [])
+                marker.write_text(json.dumps(dict(pid=55, provider="other")))
+                self.assertEqual(subagents.local(self.crew.home, turn, "claude"), [])
+                marker.write_text(json.dumps(dict(pid=55)))   # written by an older Choir
+                self.assertEqual(subagents.local(self.crew.home, turn, "claude"), rows)
+            probe.assert_called_with(55, unittest.mock.ANY, cwd=None)
+        self.assertFalse(marker.exists())
+
     def test_ambiguous_dead_and_unsafe_metadata(self):
         folder = self.native(14, "child-session")
         good = folder / "agent-first.meta.json"
@@ -97,20 +120,20 @@ class Subagents(unittest.TestCase):
         (folder / "agent-output.jsonl").write_text('{"agentType":"private"}')
         with patch("subprocess.run", return_value=self.ps) as ps:
             def read():
-                return subagents.observe(14, profile=self.profile)
+                return subagents.claude.observe(14, profile=self.profile)
             only, = read()
             self.assertEqual((only["kind"], only["model"], only["state"]), ("Agent", None, "unknown"))
             ps.return_value = subprocess.CompletedProcess([], 0, self.ps.stdout.replace("2026", "2025"))
             self.assertFalse(read())
             ps.return_value = subprocess.CompletedProcess([], 0, self.ps.stdout.replace("/bin/claude", "/claude/versions/1.2"))
             self.assertEqual(read(), [only])
-            self.assertFalse(subagents.observe(14, 1, profile=self.profile))
+            self.assertFalse(subagents.claude.observe(14, 1, profile=self.profile))
             alias = self.profile / "projects" / "alias"
             alias.symlink_to(folder.parent.parent)
             self.assertEqual(read(), [only])
             (self.profile / "projects" / "other" / "child-session" / "subagents").mkdir(parents=True)
             self.assertFalse(read())
-        with subagents.track(dict(CHOIR_HOME=str(self.root / "missing"), CHOIR_TURN="t_" + "a"*22), 13):
+        with subagents.tracker("claude")(dict(CHOIR_HOME=str(self.root / "missing"), CHOIR_TURN="t_" + "a"*22), 13):
             pass
 
     def test_remote_sample_expires_and_cannot_follow_mailbox(self):
@@ -161,7 +184,7 @@ class Subagents(unittest.TestCase):
             return dict(active=True, accepted=True)
         cfg = dict(tasks={"task": [sys.executable, "-c", "print(1)"]}, workdir=str(self.root))
         rows = [{"id": "1"*12, "kind": "Plan", "model": None, "state": "running"}]
-        with patch.object(subagents, "observe", return_value=rows) as probe:
+        with patch.object(subagents.claude, "observe", return_value=rows) as probe:
             for provider in ("claude", "codex"):
                 cfg["providers"] = {"task": provider}
                 with patch("subprocess.Popen") as launch:
