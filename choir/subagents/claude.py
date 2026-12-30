@@ -22,6 +22,10 @@ def default_profile():
     return Path.home() / ".claude"
 
 
+def task_cwd(argv, workdir):
+    return workdir
+
+
 def _matches(pid, record):
     start = record.get("procStart")
     if record.get("pid") != pid or not isinstance(start, str):

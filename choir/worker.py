@@ -182,7 +182,7 @@ def execute(cfg, body, folder, ping=lambda **kw: None, *, model=None, effort=Non
                     try:
                         if found := subagents.reader(cfg.get("providers", {}).get(task)):
                             # Match the child environment, which uses the default profile.
-                            rows = found.observe(proc.pid, cwd=cfg["workdir"],
+                            rows = found.observe(proc.pid, cwd=found.task_cwd(argv, cfg["workdir"]),
                                                  profile=found.default_profile())
                             active = ping(subagents=rows)
                         else:

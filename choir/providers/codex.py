@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 
+from .. import subagents
 from .base import (ProviderStatus, TurnRequest, TurnResult, classify, find_binary,
                    first_version, from_process, missing_result, parse_messages, probe, redact,
                    run_cli, selection_note, withheld_note)
@@ -109,6 +110,7 @@ class CodexProvider:
                  "Effort is set through Codex's deprecated -c override because exec has "
                  "no dedicated flag.",
                  withheld_note("codex"),
+                 subagents.codex.diagnose(),
                  selection_note()]
         if not features["noninteractive"]:
             notes.append("This version has no 'codex exec'; turns are unsupported.")
@@ -128,7 +130,8 @@ class CodexProvider:
         if not b:
             return missing_result(self.cli)
         res = run_cli(self.argv(b, req), cwd=req.workdir, env=req.env, stdin=turn_prompt(req.prompt),
-                      timeout_s=req.timeout_s, withhold=req.withhold_env)
+                      timeout_s=req.timeout_s, withhold=req.withhold_env,
+                      track=subagents.tracker("codex", req.workdir))
         common = from_process(res, req.timeout_s, "codex")
         if common:
             return common

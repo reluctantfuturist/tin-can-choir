@@ -8,6 +8,10 @@ By default, Tin Can Choir stores messages, replies, turn records, failures and r
 
 For a live Claude Code turn, Choir matches the launched process with Claude’s session record by PID, user and process start time. It reads child metadata in the matching profile. Local readers need the same Claude profile as the running agent. A paired worker uses its own default profile. Missing or ambiguous metadata can leave the child list empty.
 
+For a live Codex turn, Choir reads Codex’s thread database (`state_5.sqlite` in `$CODEX_HOME`, by default `~/.codex`), read-only. It looks for the one `codex exec` thread in the agent’s working folder that started after the process. Two Codex agents running in the same folder at once show no children. It reads each child’s role, model, status, start time and last activity, and never titles, prompts or file paths. Codex leaves a child open after it finishes until something closes it, so Choir counts an open child as running only while it has written to its thread in the last minute. A finished child can show as running for up to a minute, and a long tool call can show as unknown.
+
+Neither CLI documents these files. Codex numbers its database file and changes the number when the layout changes. Choir opens the highest-numbered file and checks the tables and columns it needs every time it reads. If they have changed, it shows no children and the turn runs as usual. `choir providers` reports which file it found and whether the layout matches. The readers were checked against Claude Code 2.1, codex-cli 0.167 and the Codex 0.180 source.
+
 Each snapshot includes up to 64 children, running first. It contains short identifiers derived from filenames, type and model labels, state and an elapsed time estimate based on file modification time. Custom labels can identify a project. The observer skips transcripts and omits prompts, descriptions, file paths and native session IDs. Worker heartbeats carry these fields to the coordinator in addition to the usual machine observations.
 
 The HTML board is a separate file. Deleting the state directory does not delete exported reports, provider records or files an agent created.

@@ -8,8 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
-import unittest.mock
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 from choir import board, machines, subagents, worker
 from choir.crew import AgentConfig, init_home
@@ -107,7 +106,7 @@ class Subagents(unittest.TestCase):
                 self.assertEqual(subagents.local(self.crew.home, turn, "claude"), [])
                 marker.write_text(json.dumps(dict(pid=55)))   # written by an older Choir
                 self.assertEqual(subagents.local(self.crew.home, turn, "claude"), rows)
-            probe.assert_called_with(55, unittest.mock.ANY, cwd=None)
+            probe.assert_called_with(55, ANY, cwd=None)
         self.assertFalse(marker.exists())
 
     def test_ambiguous_dead_and_unsafe_metadata(self):
@@ -167,7 +166,7 @@ class Subagents(unittest.TestCase):
         self.assertFalse(exchange("ping", **job, subagents=rows)["active"])
         self.assertNotIn("subagents", agent())
         self.assertTrue(exchange("ping", **new, subagents=rows)["active"])
-        report["providers"] = {"review": "codex"}
+        report["providers"] = {"review": "muse"}
         self.assertTrue(exchange("ping", **new, subagents=rows)["active"])
         self.assertNotIn("subagents", agent())
         report["providers"] = {"review": "claude"}
@@ -185,7 +184,7 @@ class Subagents(unittest.TestCase):
         cfg = dict(tasks={"task": [sys.executable, "-c", "print(1)"]}, workdir=str(self.root))
         rows = [{"id": "1"*12, "kind": "Plan", "model": None, "state": "running"}]
         with patch.object(subagents.claude, "observe", return_value=rows) as probe:
-            for provider in ("claude", "codex"):
+            for provider in ("claude", "muse"):
                 cfg["providers"] = {"task": provider}
                 with patch("subprocess.Popen") as launch:
                     proc = launch.return_value
