@@ -1,5 +1,5 @@
 """Exercise Claude child reporting without an account, model call or SSH server."""
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -38,6 +38,26 @@ class Subagents(unittest.TestCase):
         folder = self.profile / "projects" / "private-project" / sid / "subagents"
         folder.mkdir(parents=True)
         return folder
+
+    def test_slow_startup_and_reused_pid(self):
+        launched = int(datetime(2026, 12, 25, 9, tzinfo=timezone.utc).timestamp())
+        folder = self.native(321, "slow-session")
+        (folder / "agent-one.meta.json").write_text('{"agentType":"Explore"}')
+        record = self.profile / "sessions" / "321.json"
+        data = json.loads(record.read_text())
+        data["startedAt"] = (launched + 30) * 1000
+        record.write_text(json.dumps(data))
+        self.store.send("you", "lead", "work")
+        turn = self.store.claim_wake("lead", provider="claude")
+        marker = self.crew.home / (turn.id + ".pid")
+        marker.write_text('{"pid":321}')
+        with patch.dict(os.environ, self.env), patch("subprocess.run", return_value=self.ps):
+            os.utime(marker, (launched, launched))
+            agent = board.snapshot(self.crew, self.store)["agents"][0]
+            self.assertEqual(agent["subagents"][0]["kind"], "Explore")
+            # The same live process cannot belong to a turn launched a minute earlier.
+            os.utime(marker, (launched - 60, launched - 60))
+            self.assertNotIn("subagents", board.snapshot(self.crew, self.store)["agents"][0])
 
     def test_live_provider_and_board(self):
         self.store.send("you", "lead", "work")

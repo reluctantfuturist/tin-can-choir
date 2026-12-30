@@ -126,8 +126,11 @@ def observe(pid, launched=None, *, profile=None):
         if not isinstance(sid, str) or not LABEL.fullmatch(sid) or not _matches(pid, record):
             return []
         if launched is not None:
-            started = record.get("startedAt")
-            if type(started) is not int or started // 1000 > launched + 2:
+            # _matches verified procStart against ps in UTC. Claude can write
+            # or reset startedAt long after launch, even for the same PID.
+            from calendar import timegm
+            started = timegm(time.strptime(record["procStart"], "%a %b %d %H:%M:%S %Y"))
+            if started > launched + 2:
                 return []
         match = None
         for project in projects.iterdir():
