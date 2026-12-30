@@ -27,10 +27,10 @@ turn itself is not affected.
 
 Codex has no record that maps a PID to a thread. The parent is the one
 non-archived ``exec`` thread in the agent's working folder that was created
-after the process started. Two Codex turns in one folder at once are
-ambiguous, and neither shows children.
+after the process started. If several threads match a turn, the reader skips it.
 """
 import calendar
+from contextlib import closing
 import hashlib
 import os
 from pathlib import Path
@@ -116,21 +116,22 @@ def diagnose(profile=None):
         if path is None:
             return f"Subagents: no Codex state file found yet (this version of Choir knows {tested})."
         try:
-            db = connect(path)
-            ok = schema_ok(db)
+            with closing(connect(path)) as db:
+                ok = schema_ok(db)
         except sqlite3.Error:
             # With Codex closed, a read-only open can fail for want of the -shm
             # file. The layout does not change while nobody writes, so reading
             # the file as immutable is safe for this check only.
-            db = connect(path, "&immutable=1")
-            ok = schema_ok(db)
-        db.close()
+            with closing(connect(path, "&immutable=1")) as db:
+                ok = schema_ok(db)
     except (OSError, sqlite3.Error):
         return f"Subagents: the Codex state file could not be read (this version of Choir knows {tested})."
     if not ok:
         return (f"Subagents: {path.name} does not have the layout Choir expects, so none will "
                 f"be shown. Codex may have changed it; this version of Choir knows {tested}.")
-    note = "" if path.name == tested else f", which is newer than the tested {tested}"
+    version = int(STATE_FILE.fullmatch(path.name)[1])
+    age = "newer" if version > TESTED_STATE else "older"
+    note = "" if version == TESTED_STATE else f", which is {age} than the tested {tested}"
     return (f"Subagents are read from Codex's undocumented {path.name}{note}. A Codex "
             "update can hide them; turns still run.")
 
@@ -183,10 +184,12 @@ def observe(pid, launched=None, *, profile=None, cwd=None):
                 return []
             folders = sorted({os.path.abspath(cwd), os.path.realpath(cwd)})
             marks = ",".join("?" * len(folders))
+            # ps already truncates to seconds. Backdating this lower bound
+            # can attach the previous turn while the current one starts up.
             parents = db.execute(
                 f"""SELECT id FROM threads WHERE source = 'exec' AND archived = 0
                     AND cwd IN ({marks}) AND created_at_ms >= ? LIMIT 2""",
-                (*folders, (started - SLACK_S) * 1000)).fetchall()
+                (*folders, started * 1000)).fetchall()
             if len(parents) != 1 or not isinstance(parents[0][0], str):
                 return []
             return children(db, parents[0][0], int(time.time()))

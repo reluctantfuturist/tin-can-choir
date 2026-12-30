@@ -65,7 +65,7 @@ def _track(env, pid, provider, cwd):
 
 def reader(provider):
     """The reader module for ``provider``, or None when it has no children to show."""
-    return READERS.get(provider)
+    return READERS.get(provider) if isinstance(provider, str) else None
 
 
 def local(home, turn, provider):

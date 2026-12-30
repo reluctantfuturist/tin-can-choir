@@ -73,11 +73,11 @@ def snapshot(crew: Crew, store: Store, *, turns: int = 15, failures: int = 10,
             if running.provider == "machine":
                 info = workers.get(name, {})
                 if info.get("subagent_turn") == running.id:
-                    children, source = info["subagents"], info.get("subagent_provider", "claude")
+                    children, source = info.get("subagents", []), info.get("subagent_provider", "claude")
             else:
                 children, source = subagents.local(crew.home, running.id, running.provider), running.provider
         agents.append({
-            **({"subagents": children, "subagent_provider": source} if children else {}),
+            "subagents": children, "subagent_provider": source if children else None,
             "name": name, "provider": a.provider, "metered": metered,
             "api_key_env": a.api_key_env if metered else None,   # the NAME only
             "model": requested.get("model", a.model),
@@ -270,6 +270,12 @@ def _usage(usage: dict | None) -> str:
     return f'<details class="usage"><summary>{summary}</summary><pre>{raw}</pre></details>'
 
 
+def _subagent_details(a: dict) -> str:
+    rows = "".join(f'<p>{_badge(child["state"])} {_e(_child_label(child))}</p>'
+                   for child in a["subagents"])
+    return f"<p>{_e(_children_of(a))} subagents</p>{rows}"
+
+
 def _agent(a: dict) -> str:
     offline = a["provider"] == "offline"
     provider = _PROVIDERS.get(a["provider"], a["provider"])
@@ -284,9 +290,7 @@ def _agent(a: dict) -> str:
     if children := a.get("subagents"):
         active = sum(c["state"] == "running" for c in children)
         summary = f'<small class="meter">Subagents · {active} of {len(children)} running</small>'
-        info.append(f"<p>{_e(_children_of(a))} subagents</p>")
-        for child in children:
-            info.append(f'<p>{_badge(child["state"])} {_e(_child_label(child))}</p>')
+        info.append(_subagent_details(a))
     if a.get("requested"):
         info.append("<p>Requested for this turn · " + _e(", ".join(
             f"{key} {value}" for key, value in a["requested"].items())) + "</p>")

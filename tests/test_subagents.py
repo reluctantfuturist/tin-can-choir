@@ -57,7 +57,7 @@ class Subagents(unittest.TestCase):
             self.assertEqual(agent["subagents"][0]["kind"], "Explore")
             # The same live process cannot belong to a turn launched a minute earlier.
             os.utime(marker, (launched - 60, launched - 60))
-            self.assertNotIn("subagents", board.snapshot(self.crew, self.store)["agents"][0])
+            self.assertEqual(board.snapshot(self.crew, self.store)["agents"][0]["subagents"], [])
 
     def test_live_provider_and_board(self):
         self.store.send("you", "lead", "work")
@@ -105,7 +105,8 @@ class Subagents(unittest.TestCase):
         self.assertFalse(marker.exists())
         self.store.complete_turn(t.id, result.text, usage=result.usage)
         agent = board.snapshot(self.crew, self.store)["agents"][0]
-        self.assertNotIn("subagents", agent)
+        self.assertEqual(agent["subagents"], [])
+        self.assertIsNone(agent["subagent_provider"])
         self.assertEqual(agent["usage"], {"input_tokens": 7})
 
     def test_registry_and_marker_provider(self):
@@ -175,24 +176,24 @@ class Subagents(unittest.TestCase):
         self.assertNotIn("private", json.dumps(machines.machines(self.crew, self.store)))
         self.assertIn("Explore", board.render_text(board.snapshot(self.crew, self.store)))
         self.clock += timedelta(seconds=61)
-        self.assertNotIn("subagents", agent())
+        self.assertEqual(agent()["subagents"], [])
         self.assertTrue(exchange("ping", **job, subagents=rows)["active"])
-        self.assertIn("subagents", agent())
+        self.assertTrue(agent()["subagents"])
         self.clock += timedelta(seconds=machines.LEASE+1)
-        self.assertNotIn("subagents", agent())
+        self.assertEqual(agent()["subagents"], [])
         self.store.expire_stale()
         self.store.resume("desk")
         new = exchange("poll", request="b"*32)
         self.assertFalse(exchange("ping", **job, subagents=rows)["active"])
-        self.assertNotIn("subagents", agent())
+        self.assertEqual(agent()["subagents"], [])
         self.assertTrue(exchange("ping", **new, subagents=rows)["active"])
         report["providers"] = {"review": "muse"}
         self.assertTrue(exchange("ping", **new, subagents=rows)["active"])
-        self.assertNotIn("subagents", agent())
+        self.assertEqual(agent()["subagents"], [])
         report["providers"] = {"review": "claude"}
         self.assertTrue(exchange("ping", **new, subagents=rows)["active"])
         self.assertTrue(exchange("result", **new, text="done", files={})["accepted"])
-        self.assertNotIn("subagents", agent())
+        self.assertEqual(agent()["subagents"], [])
 
     def test_only_claude_worker_heartbeats_include_children(self):
         calls = []

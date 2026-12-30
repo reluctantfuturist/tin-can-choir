@@ -6,6 +6,7 @@ and one ``agent-*.meta.json`` per subagent in
 interface. Unknown fields are ignored and missing ones fall back to "Agent",
 "model unknown" or state "unknown"; a missing or changed layout shows no children.
 """
+from calendar import timegm
 import hashlib
 import os
 from pathlib import Path
@@ -77,7 +78,6 @@ def observe(pid, launched=None, *, profile=None, cwd=None):
         if launched is not None:
             # _matches verified procStart against ps in UTC. Claude can write
             # or reset startedAt long after launch, even for the same PID.
-            from calendar import timegm
             started = timegm(time.strptime(record["procStart"], "%a %b %d %H:%M:%S %Y"))
             if started > launched + 2:
                 return []

@@ -115,6 +115,13 @@ class CodexChildren(unittest.TestCase):
         self.ps.return_value = subprocess.CompletedProcess([], 0, f"{os.getuid() + 1} {START}")
         self.assertFalse(self.read())
 
+    def test_previous_turn_just_before_launch_is_not_the_parent(self):
+        self.thread("previous", created=STARTED - 1)
+        self.thread("other-child", source='{"subagent":{}}', parent="previous")
+        self.assertEqual(self.read(), [])
+        self.family()
+        self.assertEqual(len(self.read()), 4)
+
     def test_schema_and_version_changes_fail_closed(self):
         self.family()
         self.assertIn("undocumented state_5.sqlite. A Codex update", codex.diagnose(self.home))
@@ -194,6 +201,11 @@ class CodexBoard(unittest.TestCase):
         snap = board.snapshot(self.crew, self.store)
         self.assertEqual(snap["agents"][1]["subagent_provider"], "codex")
         self.assertIn("Codex subagent · running", board.render_text(snap))
+        report["providers"]["review"] = ["codex"]
+        self.assertTrue(machines.exchange(self.crew, self.store, ping)["active"])
+        agent = board.snapshot(self.crew, self.store)["agents"][1]
+        self.assertEqual(agent["subagents"], [])
+        self.assertIsNone(agent["subagent_provider"])
 
     def test_worker_observes_codex_in_its_task_folder(self):
         calls = []

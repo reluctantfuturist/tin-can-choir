@@ -123,7 +123,7 @@ mailbox. `choir machine list --by-host` includes the observed running count.
 Reports disappear after 60 seconds without a heartbeat or when the turn ends.
 Short tasks can finish between samples.
 A `codex` task is matched by its working folder: `-C` or `--cd` in the task
-command, otherwise `workdir`. Two Codex tasks in one folder show no children.
+command, otherwise `workdir`. If several threads match, Choir skips the sample.
 Both readers depend on files the CLIs do not document. After a CLI update, the
 children can disappear until Choir is updated; the task itself is unaffected.
 
