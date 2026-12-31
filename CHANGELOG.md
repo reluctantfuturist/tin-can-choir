@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Added paged indexes for large reply batches and delegated work. Use `choir updates TURN_ID` or `choir thread MESSAGE_ID --index`, then `choir read MESSAGE_ID` for a full message.
+- Repeated timeouts on the same paired machine turn now send one notice. Each timeout still appears in the failure history.
+
 ## 0.2.0 (2026-12-20)
 
 - Added optional upstream model and quantization labels for local agents. You can filter assessments by variant with `choir memory`.

@@ -61,6 +61,23 @@ IDs are stable, sortable, prefixed: `m_…` messages, `t_…` turns, `f_…` fai
    `complete_turn` on an expired turn is rejected and recorded, not applied.
 8. A request can have one result. `choir reply ID BODY` sends that result to the original sender with the same thread ID and `parent=ID`. For an unanswered request, the bridge uses the provider’s final text unless the agent delegated work with `--parent ID`. Delegation marks the incoming delivery `done` and keeps the request open. The next related result or failure notice includes the original request so the agent can decide when to reply. `choir status` lists open requests.
 
+### Large handoffs
+
+For agents with tools, a batch of updates over 8 KiB becomes a paged index
+in one wake. Delegation history has a separate 8 KiB allowance. A fresh brief
+is always delivered in full. These limits apply to the mail sections of a
+prompt. They do not estimate model tokens or limit crew and capacity information.
+
+- Use `choir updates TURN_ID` to list messages and their original goals.
+- Use `choir thread MESSAGE_ID --index` to list related work.
+- For either index, pass `--offset N` using the returned `next_offset` until
+  it is null. An index does not change delivery state.
+- Use `choir read MESSAGE_ID` for the full message. Previews can omit findings.
+
+A successful turn acknowledges its claimed updates, including indexed updates.
+A failed turn returns them to the queue. Text-only endpoints receive smaller
+batches of complete messages. A single oversized message is delivered alone.
+
 ### Delivery and failure handling
 
 - Constructor: `Store(path, agents)` where `agents` is the list of crew names.
@@ -73,7 +90,10 @@ IDs are stable, sortable, prefixed: `m_…` messages, `t_…` turns, `f_…` fai
   with that name as the suggestion); two or more are `AmbiguousRecipient`.
 - An expired lease is recorded as failure kind `timeout` with a detail that
   says the lease expired. The work can run again unless it has reached the attempt limit.
-- `crash` and `timeout` do not hold the agent at once. Each one posts a notice
+- A paired machine can reconnect to the same expired turn. Each expiry updates
+  the hold and records a failure. Identical timeouts on that turn send one
+  notification to the issuer. A new attempt gets a separate notification.
+- For ordinary provider turns, `crash` and `timeout` do not hold the agent at once. Each one posts a notice
   and the work may be claimed again, up to
   `MAX_ATTEMPTS` attempts per delivery; after that the agent is held like the
   other four kinds.

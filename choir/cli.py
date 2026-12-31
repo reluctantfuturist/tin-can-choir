@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import __version__
+from .handoffs import reply_page, turn_page
 from .identity import COMMAND, DEFAULT_HOME_DIRNAME, HOME_ENV, PRODUCT_NAME
 from .store import OPERATOR, ChoirError, Message, UnknownRecipient, AmbiguousRecipient
 
@@ -130,9 +131,29 @@ def cmd_read(args):
     return 0
 
 
+def cmd_updates(args):
+    store = _crew(args).store()
+    turn = store.get_turn(args.turn)
+    if _me() not in (OPERATOR, turn.agent):
+        raise ChoirError("Use the turn ID of the receiving agent.")
+    if args.offset < 0:
+        raise ChoirError("Offset must be nonnegative.")
+    msgs = [store.get(mid).as_dict() for mid in turn.message_ids]
+    _out(json.dumps(turn_page(store, turn.agent, msgs, args.offset), ensure_ascii=False))
+    return 0
+
+
 def cmd_thread(args):
     store = _crew(args).store()
-    for m in store.thread(args.id):
+    messages = store.thread(args.id)
+    if args.index:
+        if args.offset < 0:
+            raise ChoirError("Offset must be nonnegative.")
+        _out(json.dumps(reply_page((m.as_dict() for m in messages), args.offset), ensure_ascii=False))
+        return 0
+    if args.offset:
+        raise ChoirError("Use --offset with --index.")
+    for m in messages:
         _out(f"--- {m.id}  {m.sender} -> {m.recipient}  {m.kind}"
              f"{' (auto)' if m.auto else ''}  parent={m.parent or '-'}  [{m.state}]")
         _out(m.body)
@@ -532,8 +553,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("read", cmd_read, "show one full message")
     sp.add_argument("id")
 
+    sp = add("updates", cmd_updates, "page through the messages in a turn")
+    sp.add_argument("turn")
+    sp.add_argument("--offset", type=int, default=0)
+
     sp = add("thread", cmd_thread, "show the whole thread a message belongs to")
     sp.add_argument("id")
+    sp.add_argument("--index", action="store_true", help="show a page of message previews")
+    sp.add_argument("--offset", type=int, default=0)
 
     sp = add("status", cmd_status, "agents, turns, unread, holds, failures, known capacity")
     sp.add_argument("--refresh-quota", action="store_true",

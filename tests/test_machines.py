@@ -229,6 +229,34 @@ print(sys.stdin.read())
         with self.assertRaises(OSError):
             worker.artifacts(art)
 
+    def test_repeated_expiry_one_notice_per_turn_even_after_pickup(self):
+        msg = self.store.send("lead", "laptop", "render")
+        job = self.poll()
+        for i in range(25):
+            self.now += timedelta(seconds=m.LEASE+1)
+            self.store.expire_stale()
+            self.assertIn("laptop", self.store.holds())
+            if i == 0:
+                self.store.complete_turn(self.store.claim_wake("lead").id)
+            else:
+                self.assertIsNone(self.store.claim_wake("lead"))
+            self.assertTrue(self.remote(self.cfg, dict(job, op="ping"))["active"])
+        self.assertEqual(len(self.store.failures("laptop", limit=50)), 25)
+        result = dict(job, op="result", text="finished", files={})
+        self.assertTrue(self.remote(self.cfg, result)["accepted"])
+        self.assertTrue(self.remote(self.cfg, result)["accepted"])
+        self.assertEqual([msg.kind for msg in self.store.thread(msg.id)], ["brief", "notice", "result"])
+        self.assertEqual(self.store.claim_wake("lead").message_ids, [self.store.result_for(msg.id).id])
+
+    def test_new_machine_attempt_reports_its_own_timeout(self):
+        msg = self.store.send("lead", "laptop", "render")
+        for _ in range(2):
+            self.poll()
+            self.now += timedelta(seconds=m.LEASE+1)
+            self.store.expire_stale()
+            self.store.resume("laptop")
+        self.assertEqual(len([m for m in self.store.thread(msg.id) if m.kind == "notice"]), 2)
+
     def test_poll_response_lost_and_long_outage(self):
         msg = self.store.send("lead", "laptop", "render")
         def lose(cfg, req):
