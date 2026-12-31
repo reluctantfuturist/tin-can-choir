@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import inspect
+import json
 import os
 import threading
 import time
@@ -15,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from . import quota
+from .handoffs import INLINE_BYTES, turn_page
 from .observations import briefing, excerpt, guidance
 from .crew import AgentConfig, Crew
 from .identity import HOME_ENV
@@ -131,7 +133,16 @@ class Bridge:
         base = _base()
         if self.crew.agents[agent].endpoint:
             return base.build_text_prompt(agent, msgs)
-        prompt = base.build_prompt(agent, msgs) + self._context(agent, msgs)
+        cmd = base.bus_command()
+        index = None
+        if msgs and msgs[0]["kind"] != "brief" and sum(
+                len(base.format_message(m).encode()) for m in msgs) > INLINE_BYTES:
+            page = turn_page(self.store, agent, msgs)
+            index = (f"{len(msgs)} updates. Identical copies are grouped. "
+                     f"Follow next_offset with {cmd} updates {msgs[0]['turn_id']} --offset N "
+                     f"until null. Read the full evidence with {cmd} read ID before acting. "
+                     "Previews may omit findings.\n" + json.dumps(page, ensure_ascii=False))
+        prompt = base.build_prompt(agent, msgs, index=index) + self._context(agent, msgs)
         with self.store._db() as db:
             pending = briefing(db, agent)
         if pending:
@@ -150,8 +161,7 @@ class Bridge:
                 "can receive your final text automatically." + self._planning(agent))
 
     def _context(self, agent: str, msgs: list[dict]) -> str:
-        """For mail that answers work this agent delegated: the original brief, in full,
-        what was asked of whom and what came back, and how to send the final reply."""
+        """Attach delegated work inline when it fits. Keep larger histories retrievable."""
         store, cmd = self.store, _base().bus_command()
         in_turn = {m["id"] for m in msgs}
         originals: dict[str, object] = {}
@@ -161,12 +171,27 @@ class Bridge:
                 orig = store.get(m["id"])       # woken again for a brief it already delegated
             if orig is None:
                 orig = store.original_for(m["id"], agent)   # result, notice or follow-up
+                if orig is not None and orig.id in originals:
+                    continue
                 if orig is not None and (store.result_for(orig.id) is not None
                                          or not store.delegations(orig.id, agent)):
                     orig = None     # only open, delegated work needs this context
             if orig is not None and orig.id not in originals:
                 originals[orig.id] = orig
+        def history_index():
+            # A long-running delegation can have hundreds of earlier results.
+            # Keep the original task and all sibling results addressable.
+            goals = ", ".join(list(originals)[:8])
+            return (f"\n\nWork you delegated. Original brief IDs include {goals}. "
+                    f"Find each goal with {cmd} updates {msgs[0]['turn_id']} "
+                    "(follow next_offset with --offset N). "
+                    f"Read the full goal with {cmd} read GOAL_ID. "
+                    f"List earlier results with {cmd} thread GOAL_ID --index. "
+                    f"When ready, use {cmd} reply GOAL_ID \"your final answer\" "
+                    "for each open goal. Your turn text alone does not answer a delegated brief.")
+
         blocks = []
+        remaining = INLINE_BYTES
         for orig in originals.values():
             done = store.result_for(orig.id)
             # Not the mail header format: this is context, not new mail to act on.
@@ -174,12 +199,15 @@ class Bridge:
                      ("--- goal, in full ---\n" + orig.body + "\n--- end of goal ---")
                      if orig.id not in in_turn else "(its full text is in your mail above)"]
             direct = {m.get("parent") for m in msgs}
+            available = remaining - len("\n".join(lines).encode())
             for child in store.delegations(orig.id, agent):
+                if available < 0:
+                    return history_index()
+                start = len(lines)
                 res = store.result_for(child.id)
-                notices = [n for n in store.thread(child.id)
-                           if n.kind == "notice" and n.parent == child.id]
+                notice = None if res else store.latest_notice(child.id)
                 state = (f"answered by {res.id}" if res else
-                         f"failure notice {notices[-1].id}" if notices else "no result yet")
+                         f"failure notice {notice}" if notice else "no result yet")
                 lines.append(f"- you asked {child.recipient} in {child.id}: "
                              f"\"{child.preview()}\" -> {state}")
                 if child.id in direct and child.preview() != child.body:
@@ -189,6 +217,7 @@ class Bridge:
                 if res and res.id not in in_turn:
                     body = res.body if len(res.body) <= 4000 else excerpt(res.body, 4000) + f" [truncated, {cmd} read {res.id}]"
                     lines.append(f"  result {res.id} (earlier):\n{body}")
+                available -= sum(len(line.encode()) + 1 for line in lines[start:])
             if done:
                 lines.append(f"Already answered by {done.id}; no further reply is possible.")
             else:
@@ -199,7 +228,11 @@ class Bridge:
                     "other failure you may wait, ask a different agent with "
                     f"--parent {orig.id}, or reply with what you have; nothing is rerouted for "
                     "you. Your turn text alone is not posted as the reply.")
-            blocks.append("\n".join(lines))
+            block = "\n".join(lines)
+            remaining -= len(block.encode())
+            if remaining < 0:
+                return history_index()
+            blocks.append(block)
         if not blocks:
             return ""
         return "\n\nWork you delegated:\n\n" + "\n\n".join(blocks)
@@ -284,6 +317,7 @@ class Bridge:
             share = {"sharing": limit.agents, "parallel": limit.parallel} if limit else {}
             turn = self.store.claim_wake(name, provider=agent.provider,
                                          local_identity=agent.local_identity if agent.provider == "local" else None,
+                                         update_bytes=INLINE_BYTES if agent.endpoint else None,
                                          lease_s=self.timeout_s + LEASE_MARGIN_S, **share)
             if turn is None:
                 continue

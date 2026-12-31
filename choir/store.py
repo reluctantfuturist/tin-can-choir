@@ -395,6 +395,13 @@ class Store:
                              "ORDER BY m.created_at, m.rowid LIMIT 1", (brief_id,)).fetchone()
         return _msg(row) if row else None
 
+    def latest_notice(self, brief_id: str) -> str | None:
+        """Look up a child notice without copying the whole thread for each child."""
+        with self._db() as db:
+            row = db.execute("SELECT id FROM messages WHERE parent=? AND kind='notice' "
+                             "ORDER BY created_at DESC, rowid DESC LIMIT 1", (brief_id,)).fetchone()
+        return row[0] if row else None
+
     def delegations(self, brief_id: str, agent: str) -> list[Message]:
         """Briefs ``agent`` sent with ``--parent brief_id``, oldest first."""
         with self._db() as db:
@@ -554,7 +561,8 @@ class Store:
     def claim_wake(self, agent: str, *, provider: str | None = None,
                    local_identity: Callable[[str | None], dict] | None = None,
                    lease_s: int = DEFAULT_LEASE_S, sharing: tuple[str, ...] = (),
-                   parallel: int | None = None, machine_request: str | None = None) -> Turn | None:
+                   parallel: int | None = None, machine_request: str | None = None,
+                   update_bytes: int | None = None) -> Turn | None:
         """Rule 4: one brief or a batch of updates, or None.
 
         With ``parallel``, also None while that many of the ``sharing`` agents
@@ -587,15 +595,24 @@ class Store:
                     if not first or first[0] != agent:
                         return None
             rows = db.execute(
-                "SELECT d.message_id,m.kind FROM deliveries d JOIN messages m ON m.id=d.message_id "
+                "SELECT d.message_id,m.kind,length(CAST(m.body AS BLOB)) + "
+                "length(m.id)*2 + length(m.sender) + length(m.thread) + length(m.kind) + 48 "
+                "FROM deliveries d "
+                "JOIN messages m ON m.id=d.message_id "
                 "WHERE d.recipient=? AND d.state='unread' ORDER BY m.created_at, m.rowid",
                 (agent,))
             ids = []
-            for mid, kind in rows:
+            used = 0
+            for mid, kind, size in rows:
                 if kind == "brief":
                     if not ids:
                         ids.append(mid)
                     break
+                # Text-only readers cannot fetch a preview. Leave overflow unread,
+                # but always deliver at least one whole message, even if oversized.
+                if update_bytes is not None and ids and used + size > update_bytes:
+                    break
+                used += size
                 ids.append(mid)
             if not ids:
                 return None
@@ -747,6 +764,14 @@ class Store:
                     f"{hold} Affected: {', '.join(briefs)}. The bus did not retry elsewhere or "
                     "change the model; check any partial work and decide whether to wait, "
                     "resume, or send the work to another agent.")
+            # Reconnecting can expire the same machine turn many times. Record
+            # every failure and refresh the hold, but wake the issuer only once
+            # for identical timeouts, including notices created before upgrade.
+            if turn.provider == "machine" and state == "expired" and db.execute(
+                    "SELECT 1 FROM messages WHERE parent=? AND sender=? AND recipient=? "
+                    "AND kind='notice' AND body=?",
+                    (briefs[0], SYSTEM, issuer, body)).fetchone():
+                continue
             mid = new_id("m")
             first = db.execute("SELECT thread FROM messages WHERE id=?", (briefs[0],)).fetchone()
             db.execute("INSERT INTO messages(id, thread, parent, sender, recipient, kind, body,"

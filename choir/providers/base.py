@@ -123,10 +123,11 @@ def format_message(msg: dict) -> str:
     )
 
 
-def build_prompt(agent: str, messages: list[dict], command: str | None = None) -> str:
+def build_prompt(agent: str, messages: list[dict], command: str | None = None,
+                 *, index: str | None = None) -> str:
     """The whole prompt the bridge hands a provider for one turn."""
     cmd = command or bus_command()
-    blocks = "\n\n".join(format_message(m) for m in messages)
+    blocks = index or "\n\n".join(format_message(m) for m in messages)
     return (
         f"You are '{agent}', one agent in a small crew that passes notes over "
         f"{identity.PRODUCT_NAME}. New mail for you:\n\n{blocks}\n\n"
