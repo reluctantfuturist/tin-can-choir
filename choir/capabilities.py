@@ -30,7 +30,7 @@ CREDIT = {
 }
 LIMIT = 4 * 1024 * 1024
 STALE_DAYS = 7
-VENDORS = {"claude": "anthropic", "codex": "openai", "muse": "meta"}
+VENDORS = {"claude": "anthropic", "codex": "openai", "muse": "meta", "antigravity": "google"}
 
 
 def short_pointer():

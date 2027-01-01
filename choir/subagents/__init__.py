@@ -113,6 +113,6 @@ def ordered(rows):
     return clean(sorted(rows, key=lambda r: (r["state"] != "running", r["elapsed_s"], r["id"])))
 
 
-from . import claude, codex  # noqa: E402  (readers import the helpers above)
+from . import antigravity, claude, codex  # noqa: E402  (readers import the helpers above)
 
-READERS = {"claude": claude, "codex": codex}
+READERS = {"claude": claude, "codex": codex, "antigravity": antigravity}

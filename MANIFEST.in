@@ -1,3 +1,3 @@
 include CHANGELOG.md
 recursive-include tests *.py *.md *.json
-include tests/stubs/claude tests/stubs/codex tests/stubs/muse
+include tests/stubs/claude tests/stubs/codex tests/stubs/muse tests/stubs/agy

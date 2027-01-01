@@ -143,7 +143,7 @@ def execute(cfg, body, folder, ping=lambda **kw: None, *, model=None, effort=Non
         return "Task unavailable. Run machine list for configured names.", {}
     if model or effort:
         provider = cfg.get("providers", {}).get(task)
-        if provider not in ("claude", "codex", "muse"):
+        if provider not in ("claude", "codex", "muse", "antigravity"):
             return "Task does not support model selection. No command ran.", {}
         if any(v is not None and (not isinstance(v, str) or not v.strip() or v.startswith("-")
                                   or any(ord(c) < 32 for c in v)) for v in (model, effort)):

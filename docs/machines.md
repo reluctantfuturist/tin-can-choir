@@ -70,7 +70,8 @@ advertises the task and opts it into per-brief CLI arguments. For example:
     choir send laptop 'review
     Check the latest commit for regressions.' --model sonnet --effort high
 
-Labels for Claude Code (claude), Codex (codex) and Muse (muse) use their
+Labels for Claude Code (claude), Codex (codex), Muse (muse) and Antigravity
+(antigravity) use their
 respective model and effort flags. Use lowercase labels. The worker appends
 only requested options to the configured command. Omit fixed model flags
 and trailing positional arguments in the command when using this option.
@@ -114,9 +115,9 @@ that hasn't reported yet appears under its own name with no observations.
 Send to the mailbox (`choir send build build`), even when several mailboxes
 share a machine. Choir never moves a brief between addresses automatically.
 
-## Claude Code and Codex subagents
+## Claude Code, Codex and Antigravity subagents
 
-Mark a task with its `claude` or `codex` provider label to report child activity. During a
+Mark a task with its `claude`, `codex` or `antigravity` provider label to report child activity. During a
 running task the worker sends a snapshot on its normal heartbeat (about
 every 15 seconds). The board and `choir status` show children under the
 mailbox. `choir machine list --by-host` includes the observed running count.
@@ -124,7 +125,8 @@ Reports disappear after 60 seconds without a heartbeat or when the turn ends.
 Short tasks can finish between samples.
 A `codex` task is matched by its working folder: `-C` or `--cd` in the task
 command, otherwise `workdir`. If several threads match, Choir skips the sample.
-Both readers depend on files the CLIs do not document. After a CLI update, the
+An `antigravity` task is matched by `workdir` in the same way.
+The readers depend on files the CLIs do not document. After a CLI update, the
 children can disappear until Choir is updated; the task itself is unaffected.
 
 ## Send work on the coordinator

@@ -244,7 +244,7 @@ def _time(value, *, short=False) -> str:
 
 
 _PROVIDERS = {"offline": "Offline demo", "claude": "Claude Code", "codex": "Codex",
-              "muse": "Muse Code", "openrouter": "OpenRouter", "vercel": "Vercel AI Gateway",
+              "muse": "Muse Code", "antigravity": "Antigravity", "openrouter": "OpenRouter", "vercel": "Vercel AI Gateway",
               "gateway": "API gateway", "local": "Local model"}
 
 

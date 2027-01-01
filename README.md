@@ -89,7 +89,7 @@ Run `choir board --html board.html` in an initialized project. Open `board.html`
 
 The board shows running agents, messages queued for agents, delegated requests awaiting a final reply and unread messages in your inbox. The agent list shows configured model and effort. Expand a row for the last reported model and usage, when available. Expand a turn or failure for details.
 
-When Claude Code or Codex reports subagents, expand the running parent to see their type, model when available, state and estimated elapsed time. `choir status` and `choir status --json` show the same information. Children share the parent turn and add no separate usage or agent count. Each agent in the JSON output has a `subagents` list. An empty list means Choir observed no children. This can also happen when the provider has no reader or the latest sample expired.
+When Claude Code, Codex or Antigravity reports subagents, expand the running parent to see their type, model when available, state and estimated elapsed time. `choir status` and `choir status --json` show the same information. Children share the parent turn and add no separate usage or agent count. Each agent in the JSON output has a `subagents` list. An empty list means Choir observed no children. This can also happen when the provider has no reader or the latest sample expired.
 
 The file includes agent names, subagent labels, message IDs and provider diagnostics. Review it before sharing.
 
@@ -116,6 +116,7 @@ Set the provider for each agent in `.choir/crew.toml`.
 | `claude` | Claude Code CLI with an active sign-in. |
 | `codex` | Codex CLI with an active sign-in. Use a Git repository or a directory Codex trusts. |
 | `muse` | Muse Code CLI with an active sign-in. |
+| `antigravity` | Antigravity CLI (`agy`) with an active Google sign-in. |
 | `openrouter`, `vercel`, `gateway` | A model ID and an API key. Custom OpenAI-compatible endpoints also require `base_url`. |
 | `local` | Your own OpenAI-compatible model server, a model ID and `base_url`. The API key is optional. |
 

@@ -10,6 +10,7 @@ it, or ``None``); call it deliberately, since it may contact the service.
 
 from __future__ import annotations
 
+from .antigravity import AntigravityProvider
 from .base import (Failure, Provider, ProviderStatus, TurnRequest, TurnResult,  # noqa: F401
                    build_prompt, bus_command, format_message, parse_messages)
 from .claude import ClaudeProvider
@@ -25,11 +26,12 @@ _FACTORIES = {
     "claude": lambda cfg: ClaudeProvider(),
     "codex": lambda cfg: CodexProvider(),
     "muse": lambda cfg: MuseProvider(),
+    "antigravity": lambda cfg: AntigravityProvider(),
     **{name: (lambda cfg, _n=name: GatewayProvider(_n, cfg)) for name in _GATEWAYS},
 }
 
 PROVIDER_NAMES = tuple(_FACTORIES)
-LOCAL_PROVIDERS = ("offline", "claude", "codex", "muse")
+LOCAL_PROVIDERS = ("offline", "claude", "codex", "muse", "antigravity")
 METERED_PROVIDERS = tuple(n for n in _GATEWAYS if n != "local")
 
 

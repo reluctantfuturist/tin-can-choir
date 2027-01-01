@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Fake Antigravity CLI (agy) for tests."""
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _fake import MODE, CRASH_ERR, emit, log, slow  # noqa: E402
+
+args = sys.argv[1:]
+if args == ["--version"]:
+    emit(["9.9.9"])
+if args == ["--help"]:
+    emit(["Usage of agy:", "  --effort      Reasoning effort",
+          "  --model       Model for the current CLI session",
+          "  --output-format  Output format for print mode (text, json, stream-json)",
+          "  --print       Run a single prompt non-interactively",
+          "  --dangerously-skip-permissions", "Available subcommands:",
+          "  models  List available models", "  usage  Show account quota usage"])
+prompt = log(args) or ("" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read())
+if args[:2] == ["usage", "--json"]:
+    frac = 0 if MODE == "quota" else 0.6
+    emit([{"status": "SUCCESS", "response": "", "command": {"name": "usage", "data": {
+        "groups": [{"name": "Synthetic Models", "buckets": [
+            {"id": "synthetic-weekly", "name": "Weekly Limit Remaining", "window": "weekly",
+             "remaining_fraction": frac, "reset_time": "2027-01-08T14:52:22Z"}]}]}}}])
+if MODE == "timeout":
+    slow()
+
+
+def step(**kw):
+    return {"event": "step_update", "step_update": {"conversation_id": "c-1", **kw}}
+
+
+def result(status, response="", error=None, code=0):
+    body = {"conversation_id": "c-1", "status": status, "response": response,
+            "num_turns": 1, "usage": {"input_tokens": 30, "output_tokens": 4,
+                                      "thinking_tokens": 1, "cache_read_tokens": 2,
+                                      "total_tokens": 34}}
+    if error:
+        body["error"] = error
+    return {"event": "result", "result": body}
+
+
+init = {"event": "init", "init": {"cwd": os.getcwd(), "tools": ["run_command"],
+                                  "permission_mode": "request-review"}}
+if "--model" in args:
+    init["init"]["model"] = args[args.index("--model") + 1]
+if MODE == "quota":
+    emit([init, result("ERROR", error="RESOURCE_EXHAUSTED: quota exceeded, "
+                                      "resets at 2027-01-08T14:52:22Z")], 1)
+if MODE == "auth":
+    emit([result("ERROR", error="authentication required: run agy login")], 1)
+if MODE == "badflag":
+    emit([], 2, "error: unknown flag: --effort")
+if MODE == "crash":
+    emit([], 1, CRASH_ERR)
+if MODE == "garbage":
+    emit(["not json at all"], 0)
+if not prompt:
+    emit([], 1, "error: no prompt")
+emit([init, step(step_index=0, state="DONE", step_type="user_input"),
+      step(step_index=1, state="ACTIVE", step_type="agent_response", text_delta="ac"),
+      step(step_index=1, state="DONE", step_type="agent_response", text_delta="k"),
+      result("SUCCESS", response="ack")])

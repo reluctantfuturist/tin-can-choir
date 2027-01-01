@@ -16,8 +16,8 @@ DB_FILE = "choir.db"
 NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,31}$")
 # Local subscription lanes, the offline demo, deliberate remote gateways, and
 # the user's own model server.
-KNOWN_PROVIDERS = ("offline", "claude", "codex", "muse", "openrouter", "vercel", "gateway",
-                   "local", "machine")
+KNOWN_PROVIDERS = ("offline", "claude", "codex", "muse", "antigravity", "openrouter", "vercel",
+                   "gateway", "local", "machine")
 METERED_PROVIDERS = ("openrouter", "vercel", "gateway")
 # Reached over HTTP: text in, text out. These agents have no tools.
 ENDPOINT_PROVIDERS = METERED_PROVIDERS + ("local",)
@@ -231,7 +231,7 @@ def _q(value: str) -> str:
 
 TEMPLATE_FOOTER = """
 # Define one table per agent. Use the table name as the message recipient.
-# The claude, codex and muse providers use the corresponding CLI login.
+# The claude, codex, muse and antigravity providers use the corresponding CLI login.
 # Omit model and effort to use the provider defaults.
 #
 # [agents.builder]

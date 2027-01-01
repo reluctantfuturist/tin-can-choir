@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT))
 from choir.providers import (PROVIDER_NAMES, TurnRequest, UnknownProvider,  # noqa: E402
                              build_prompt, capacity, get_provider, parse_messages)
 from choir.providers import base  # noqa: E402
+from choir.providers.antigravity import AntigravityProvider  # noqa: E402
 from choir.providers.claude import ClaudeProvider  # noqa: E402
 from choir.providers.codex import CodexProvider  # noqa: E402
 from choir.providers.muse import MuseProvider  # noqa: E402
@@ -29,7 +30,7 @@ DANGEROUS = ("--dangerously-skip-permissions", "--allow-dangerously-skip-permiss
 
 
 def setUpModule():
-    for name in ("claude", "codex", "muse"):
+    for name in ("claude", "codex", "muse", "agy"):
         p = STUBS / name
         p.chmod(p.stat().st_mode | stat.S_IXUSR)
 
@@ -250,6 +251,79 @@ class MuseTests(CommonStubTests, StubCase):
         self.assertIsNone(MuseProvider(binary=str(self.dir / "nope")).capacity())
 
 
+class AntigravityTests(CommonStubTests, StubCase):
+    provider_cls, stub = AntigravityProvider, "agy"
+
+    def test_antigravity_specifics(self):
+        r = self.run_mode("ok", model="m1", effort="xhigh")
+        call = self.calls()[-1]
+        argv = call["argv"]
+        self.assertEqual(argv[:2], ["--output-format", "stream-json"])
+        self.assertEqual(argv[argv.index("--model") + 1], "m1")
+        self.assertEqual(argv[argv.index("--effort") + 1], "xhigh")
+        self.assertNotIn("--print", argv, "the prompt goes on stdin, not the command line")
+        self.assertEqual(call["stdin"], "Reply with the single word: ack")
+        self.assertEqual(r.text, "ack")
+        self.assertEqual(r.model, "m1", "init reports the model only when one was set")
+        self.assertEqual(r.usage, {"input_tokens": 30, "cached_input_tokens": 2,
+                                   "output_tokens": 4, "reasoning_tokens": 1})
+
+    def test_antigravity_default_model_is_not_invented(self):
+        self.assertIsNone(self.run_mode("ok").model)
+
+    def test_antigravity_quota_reset_from_error(self):
+        r = self.run_mode("quota")
+        self.assertEqual(r.failure.reset_at, "2027-01-08T14:52:22Z")
+
+    def test_antigravity_single_brief_asks_for_final_text(self):
+        msg = dict(id="m_one", kind="brief", sender="lead", thread="m_one", body="Check it.")
+        prompt = build_prompt("reviewer", [msg], command="choir")
+        self.run_mode("ok", prompt=prompt)
+        sent = self.calls()[-1]["stdin"]
+        self.assertTrue(sent.startswith(prompt))
+        self.assertIn("final message text", sent)
+        self.assertIn("m_one", sent[len(prompt):])
+
+    def test_antigravity_non_success_status_fails(self):
+        from choir.providers.antigravity import parse_events
+        ev = parse_events('{"event":"result","result":{"status":"CANCELED","response":"x"}}')
+        self.assertEqual(ev["status"], "CANCELED")
+        self.assertIsNone(parse_events("")["status"])
+
+    def test_antigravity_reply_is_the_last_response(self):
+        from choir.providers.antigravity import parse_events
+
+        def step(i, text):
+            return json.dumps({"event": "step_update", "step_update": {
+                "step_index": i, "step_type": "agent_response", "text_delta": text}})
+        out = "\n".join([step(1, "Started a subagent. "), step(1, "Waiting.\n"),
+                         step(4, "Final "), step(4, "answer.\n"),
+                         '{"event":"result","result":{"status":"SUCCESS",'
+                         '"response":"Started a subagent. Waiting.\\nFinal answer.\\n"}}'])
+        self.assertEqual(parse_events(out)["text"], "Final answer.")
+        only = '{"event":"result","result":{"status":"SUCCESS","response":"whole"}}'
+        self.assertEqual(parse_events(only)["text"], "whole")
+
+    def test_capacity(self):
+        cap = capacity(self.provider())
+        self.assertEqual(cap["source"], "agy usage --json")
+        self.assertEqual(cap["synthetic-weekly"], {
+            "group": "Synthetic Models", "window": "weekly", "used_percent": 40.0,
+            "resets_at": "2027-01-08T14:52:22Z"})
+
+    def test_capacity_rejects_odd_shapes(self):
+        from choir.providers.antigravity import normalize_usage
+        for data in (None, [], {}, {"command": {"data": {"groups": [{"buckets": [
+                {"id": 3}, "x", {"id": "b", "remaining_fraction": True}]}]}}}):
+            out = normalize_usage(data)
+            if out:
+                self.assertEqual(list(out), ["b"])
+                self.assertIsNone(out["b"]["used_percent"])
+
+    def test_capacity_missing_is_none(self):
+        self.assertIsNone(AntigravityProvider(binary=str(self.dir / "nope")).capacity())
+
+
 class OfflineTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -374,7 +448,7 @@ class BaseTests(unittest.TestCase):
 
     def test_registry(self):
         self.assertEqual(set(PROVIDER_NAMES), {"offline", "claude", "codex", "muse",
-                                               "openrouter", "vercel", "gateway", "local"})
+                                               "antigravity", "openrouter", "vercel", "gateway", "local"})
         for name in PROVIDER_NAMES:
             self.assertEqual(get_provider(name).name, name)
         with self.assertRaises(UnknownProvider):
@@ -383,7 +457,8 @@ class BaseTests(unittest.TestCase):
     def test_subscription_lanes_are_local_not_metered(self):
         # Gateway lanes (metered, remote) are covered in tests/test_gateways.py.
         stubs = [cls(binary=str(STUBS / n)) for cls, n in
-                 ((ClaudeProvider, "claude"), (CodexProvider, "codex"), (MuseProvider, "muse"))]
+                 ((ClaudeProvider, "claude"), (CodexProvider, "codex"), (MuseProvider, "muse"),
+                  (AntigravityProvider, "agy"))]
         for p in [OfflineProvider(), *stubs]:
             st = p.detect()
             self.assertIs(st.features["metered"], False, p.name)
@@ -404,7 +479,8 @@ class WithheldEnv(unittest.TestCase):
     CUSTOM = "CHOIR_TEST_CUSTOM_" + "KEY_NAME"
     KEEP = "CHOIR_TEST_UNRELATED_" + "SETTING"
     LANE_NAMES = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY",
-                  "CODEX_API_KEY", "META_API_KEY")
+                  "CODEX_API_KEY", "META_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
+                  "AGY_LLM_GATEWAY_API_KEY")
     GATEWAY_NAMES = ("OPENROUTER_API_KEY", "AI_GATEWAY_API_KEY")
 
     def setUp(self):
@@ -443,7 +519,7 @@ class WithheldEnv(unittest.TestCase):
 
     def test_turns_for_each_cli_lane(self):
         for cls, stub in ((ClaudeProvider, "claude"), (CodexProvider, "codex"),
-                          (MuseProvider, "muse")):
+                          (MuseProvider, "muse"), (AntigravityProvider, "agy")):
             with self.subTest(lane=stub):
                 self.dump.unlink(missing_ok=True)
                 r = cls(binary=str(STUBS / stub)).run_turn(
@@ -467,7 +543,7 @@ class WithheldEnv(unittest.TestCase):
 
     def test_probes_are_scrubbed(self):
         for cls, stub in ((ClaudeProvider, "claude"), (CodexProvider, "codex"),
-                          (MuseProvider, "muse")):
+                          (MuseProvider, "muse"), (AntigravityProvider, "agy")):
             with self.subTest(lane=stub):
                 self.dump.unlink(missing_ok=True)
                 cls(binary=str(STUBS / stub)).detect()
@@ -494,7 +570,8 @@ class WithheldEnv(unittest.TestCase):
     def test_detect_notes_name_the_withheld_variables(self):
         for cls, stub, names in ((ClaudeProvider, "claude", self.LANE_NAMES[:2]),
                                  (CodexProvider, "codex", self.LANE_NAMES[2:4]),
-                                 (MuseProvider, "muse", self.LANE_NAMES[4:])):
+                                 (MuseProvider, "muse", self.LANE_NAMES[4:5]),
+                                 (AntigravityProvider, "agy", self.LANE_NAMES[5:])):
             with self.subTest(lane=stub):
                 notes = " ".join(cls(binary=str(STUBS / stub)).detect().notes)
                 for name in names:

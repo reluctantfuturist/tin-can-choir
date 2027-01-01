@@ -199,6 +199,8 @@ LANE_KEY_ENV = {
     "claude": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"),
     "codex": ("OPENAI_API_KEY", "CODEX_API_KEY"),
     "muse": ("META_API_KEY",),
+    # agy bills a Gemini API key or an LLM gateway per call instead of the sign-in.
+    "antigravity": ("GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_LLM_GATEWAY_API_KEY"),
 }
 ALWAYS_WITHHELD = GATEWAY_KEY_ENV + tuple(n for names in LANE_KEY_ENV.values() for n in names)
 

@@ -14,7 +14,7 @@ Tin Can Choir uses Python 3.11 or later and the standard library. Each project h
 
 ```toml
 [agents.lead]
-provider = "offline"     # offline | claude | codex | muse | openrouter | vercel | gateway | local | machine
+provider = "offline"     # offline | claude | codex | muse | antigravity | openrouter | vercel | gateway | local | machine
 # model and effort are optional. Absent = the provider CLI default.
 # The bus never picks or substitutes these.
 workdir = "."
