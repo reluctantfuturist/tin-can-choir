@@ -9,7 +9,7 @@ import re
 import secrets
 import sys
 
-from . import subagents
+from . import cancellation, subagents
 from .pressure import sample
 from .store import ChoirError, OPERATOR, TurnClosed, iso
 
@@ -48,13 +48,16 @@ def machines(crew, store):
                 for key in SAMPLE_KEYS:
                     info.pop(key, None)
             info.update(held=name in held, busy=bool(turn), queued=store.unread_count(name))
+            if turn and cancellation.pending(store, turn.id):
+                info["cancel_requested"] = True
     return workers
 
 
 def by_host(workers):
     """Keep one whole sample per host, ordered by coordinator receipt time."""
     groups = {}
-    local = {"online", "seen", "held", "busy", "queued", "tasks", "providers", "free_disk_gib"}
+    local = {"online", "seen", "held", "busy", "queued", "tasks", "providers", "free_disk_gib",
+             "can_cancel", "cancel_requested"}
     shared = {"seen", "os", "arch", "cpus", "ram_gib", "gpu", "power", "cpu_speed_limit_pct",
               "memory_pressure", "swapouts", "swapout_pages", "sample_seconds", "sampled_at",
               "load_1m", "load_5m", "load_15m"}
@@ -190,6 +193,8 @@ def exchange(crew, store, req):
         if prior:
             # Retry of the *same* poll before the worker started anything.
             turn = store.get_turn(prior[0])
+            if turn.agent == name and cancellation.pending(store, turn.id):
+                return {"turn": turn.id, "message": turn.message_ids[0], "cancel": True}
             if turn.agent != name or not reconnect(store, turn):
                 return {}
         else:
@@ -211,7 +216,12 @@ def exchange(crew, store, req):
     turn = store.get_turn(req["turn"])
     if turn.agent != name or turn.provider != "machine" or turn.message_ids != [req["message"]]:
         raise ChoirError("Wrong machine turn.")
+    if req["op"] == "stopped":
+        return {"accepted": cancellation.confirm(store, turn.id, decode_files(req.get("files", {})),
+                                                  str(req.get("detail", ""))[:512])}
     if req["op"] == "ping":
+        if cancellation.pending(store, turn.id):
+            return {"active": True, "cancel": True}
         if not reconnect(store, turn):
             return {"active": False}
         children = subagents.clean(req.get("subagents"))
@@ -236,7 +246,7 @@ def exchange(crew, store, req):
         raise ChoirError("Invalid machine result.")
     if files:
         text += f"\nFiles for {req['message']}: " + ", ".join(sorted(files))
-    if not reconnect(store, turn):
+    if not cancellation.pending(store, turn.id) and not reconnect(store, turn):
         return {"accepted": store.get_turn(turn.id).state == "ok"}
     try:
         store.complete_turn(turn.id, text, files=files)
@@ -259,24 +269,7 @@ def fetch(store, message, dest):
 def cancel(crew, store, message, sender, turn_id=None):
     msg = store.get(message)
     require_machine(crew, msg.recipient)
-    if sender not in (OPERATOR, msg.sender):
-        raise ChoirError("Only the sender or operator can cancel this brief.")
-    with store._tx() as db:
-        if turn_id:
-            store._check_lease(db, turn_id, sender)
-        if not db.execute("UPDATE deliveries SET state='done' WHERE message_id=? AND state='unread'",
-                          (msg.id,)).rowcount:
-            raise ChoirError("Only queued work can be cancelled. Check the running turn.")
-        # An expired task owns its hold. Cancelling a different queued
-        # brief must leave that task eligible for reconnect.
-        held = db.execute("""
-            SELECT t.message_ids FROM holds h JOIN failures f ON f.id=h.failure_id
-            JOIN turns t ON t.id=f.turn_id
-            WHERE h.agent=? AND t.agent=h.agent AND t.provider='machine'
-        """, (msg.recipient,)).fetchone()
-        if held and json.loads(held[0]) == [msg.id]:
-            db.execute("DELETE FROM holds WHERE agent=?", (msg.recipient,))
-        store._reply(db, msg, "Machine assignment cancelled. Check for partial work before retrying.", True)
+    return cancellation.request(store, message, sender, turn_id)
 
 
 def command(args):
@@ -297,7 +290,7 @@ def command(args):
         elif args.action == "fetch":
             fetch(store, args.message, args.dest)
         elif args.action == "cancel":
-            cancel(crew, store, args.message, _me(), os.environ.get("CHOIR_TURN"))
+            print(cancel(crew, store, args.message, _me(), os.environ.get("CHOIR_TURN")))
         else:
             raw = sys.stdin.buffer.read(FRAME + 1)
             if len(raw) > FRAME:
@@ -325,5 +318,5 @@ def add_commands(sub):
     f = modes.add_parser("fetch", help="save returned files in a new directory")
     f.add_argument("message")
     f.add_argument("dest", type=Path)
-    modes.add_parser("cancel", help="cancel a queued brief").add_argument("message")
+    modes.add_parser("cancel", help="cancel a queued or running brief").add_argument("message")
     modes.add_parser("exchange", help="internal SSH protocol")

@@ -130,7 +130,7 @@ class CodexProvider:
         if not b:
             return missing_result(self.cli)
         res = run_cli(self.argv(b, req), cwd=req.workdir, env=req.env, stdin=turn_prompt(req.prompt),
-                      timeout_s=req.timeout_s, withhold=req.withhold_env,
+                      timeout_s=req.timeout_s, withhold=req.withhold_env, cancelled=req.cancelled,
                       track=subagents.tracker("codex", req.workdir))
         common = from_process(res, req.timeout_s, "codex")
         if common:

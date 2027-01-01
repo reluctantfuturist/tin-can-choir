@@ -167,9 +167,18 @@ crew database until you remove the project state.
   memory pressure, swap-out activity,
   disk and available GPU, power and thermal information. Missing readings
   appear as null. Hardware hints never route work automatically.
-- Queued work waits. To move a queued task, run `choir machine cancel BRIEF_ID`
-  before sending it elsewhere. You can cancel a queued or expired brief.
-  Cancelling the expired brief releases its mailbox for the next job.
+- The sender or operator can run `choir cancel BRIEF_ID` on the coordinator.
+  The existing `choir machine cancel BRIEF_ID` command also works.
+  Queued work is cancelled immediately. Running or disconnected jobs show
+  `cancel_requested` until the worker confirms the stop. Check
+  `choir read BRIEF_ID` or wait for the linked result before reassigning work.
+  A worker that finishes first can still deliver its result.
+- Upgrade both sides. A paired worker with `can_cancel` in its report checks
+  the request on its next successful heartbeat, stops its task process group
+  and returns one cancellation result. Partial files stay in the worker's
+  retained directory. Use `choir machine fetch` to retrieve eligible artifacts.
+  A disconnected worker keeps the slot until it reconnects. A stop cannot
+  undo earlier effects or terminate a process that detached from the group.
 - Running workers renew a five-minute lease. If it expires, the crew holds the
   mailbox and notifies the sender. Leave the hold in place to allow the same
   worker to reconnect. It can return a saved result without repeating the task.

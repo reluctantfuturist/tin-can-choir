@@ -171,7 +171,7 @@ class MuseProvider:
         if not b:
             return missing_result(self.cli)
         res = run_cli(self.argv(b, req), cwd=req.workdir, env=req.env,
-                      timeout_s=req.timeout_s, withhold=req.withhold_env)
+                      timeout_s=req.timeout_s, withhold=req.withhold_env, cancelled=req.cancelled)
         common = from_process(res, req.timeout_s, "muse")
         if common:
             return common

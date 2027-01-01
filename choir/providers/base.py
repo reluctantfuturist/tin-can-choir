@@ -30,9 +30,10 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Protocol
+from typing import Callable, Protocol
 
 from .. import identity
+from ..cancellation import communicate
 
 FAILURE_KINDS = ("quota", "auth", "missing_cli", "unsupported", "timeout", "crash")
 
@@ -64,6 +65,7 @@ class TurnRequest:
     timeout_s: int = 600
     options: dict[str, str] = field(default_factory=dict)  # per-agent provider keys (gateways)
     withhold_env: tuple[str, ...] = ()  # extra variable names kept from local CLIs
+    cancelled: Callable[[], bool] | None = None
 
 
 @dataclass
@@ -134,6 +136,7 @@ def build_prompt(agent: str, messages: list[dict], command: str | None = None,
         "How to answer:\n"
         f"- Reply to a brief once: {cmd} reply MESSAGE_ID \"your result\"\n"
         f"- Ask another agent: {cmd} send AGENT \"request\" --parent MESSAGE_ID\n"
+        f"- Stop a job you sent: {cmd} cancel BRIEF_ID. Wait for confirmation before retrying.\n"
         f"- Read a full message or thread: {cmd} read ID / {cmd} thread ID\n"
         f"- See who is on the crew and what capacity is known: {cmd} status\n"
         "If you cannot run commands, finish with your answer as plain text; "
@@ -226,7 +229,8 @@ class Completed:
 
 
 def run_cli(argv: list[str], *, cwd: str | None = None, env: dict | None = None,
-            stdin: str | None = None, timeout_s: float = 600, withhold=(), track=None) -> Completed:
+            stdin: str | None = None, timeout_s: float = 600, withhold=(), track=None,
+            cancelled=None) -> Completed:
     """Run once with a scrubbed environment (see ``child_env``). On timeout
     the whole process group is stopped."""
     full_env = child_env(env, withhold)
@@ -243,7 +247,10 @@ def run_cli(argv: list[str], *, cwd: str | None = None, env: dict | None = None,
         return Completed(None, "", "", missing=True)
     try:
         with track(full_env, proc.pid) if track else nullcontext():
-            out, err = proc.communicate(stdin, timeout=timeout_s)
+            if cancelled:
+                out, err = communicate(proc, stdin, cancelled, timeout_s)
+            else:
+                out, err = proc.communicate(stdin, timeout=timeout_s)
         return Completed(proc.returncode, out or "", err or "")
     except subprocess.TimeoutExpired:
         _kill_group(proc)

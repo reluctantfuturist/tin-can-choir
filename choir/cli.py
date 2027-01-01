@@ -118,9 +118,17 @@ def cmd_inbox(args):
     return 0
 
 
+def cmd_cancel(args):
+    from .cancellation import request
+    print(request(_crew(args).store(), args.id, _me(), os.environ.get("CHOIR_TURN")))
+    return 0
+
+
 def cmd_read(args):
     store = _crew(args).store()
     msg = store.get(args.id)
+    from .cancellation import status
+    msg.state = status(store, msg.id) or msg.state
     # Rule 5: only a complete read by the recipient in its running turn counts.
     try:
         sys.stdout.write(_full(msg) + "\n")
@@ -549,6 +557,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("inbox", cmd_inbox, "previews of open mail; never marks anything read")
     sp.add_argument("agent", nargs="?")
     sp.add_argument("--all", action="store_true", help="include finished mail")
+
+    sp = add("cancel", cmd_cancel, "cancel a brief on this host or a paired machine")
+    sp.add_argument("id")
 
     sp = add("read", cmd_read, "show one full message")
     sp.add_argument("id")

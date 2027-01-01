@@ -58,6 +58,9 @@ CREATE TABLE IF NOT EXISTS turns(
 CREATE INDEX IF NOT EXISTS turns_agent ON turns(agent, state);
 CREATE TABLE IF NOT EXISTS machines(
     agent TEXT PRIMARY KEY, binding TEXT NOT NULL UNIQUE, seen TEXT, report TEXT);
+CREATE TABLE IF NOT EXISTS cancellations(
+    message TEXT PRIMARY KEY REFERENCES messages(id), turn_id TEXT UNIQUE REFERENCES turns(id),
+    requested TEXT NOT NULL, confirmed TEXT);
 CREATE TABLE IF NOT EXISTS machine_claims(
     turn_id TEXT PRIMARY KEY, request TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS machine_files(
@@ -466,6 +469,8 @@ class Store:
             raise ChoirError("Only briefs accept a final result. Send a note for other mail.")
         if not body or not body.strip():
             raise ChoirError("Message body is empty.")
+        if not auto and db.execute("SELECT 1 FROM cancellations WHERE message=?", (parent.id,)).fetchone():
+            raise TurnClosed("This assignment is being cancelled.")
         existing = db.execute("SELECT id FROM messages WHERE parent=? AND kind='result'",
                               (parent.id,)).fetchone()
         if existing:
@@ -669,6 +674,8 @@ class Store:
             else:
                 late = False
                 turn = _turn(row)
+                # Completion can beat a stop request before the worker observes it.
+                db.execute("DELETE FROM cancellations WHERE turn_id=? AND confirmed IS NULL", (turn_id,))
                 db.execute("UPDATE turns SET state='ok', ended_at=?, model=?, usage=?, "
                            "provider=COALESCE(?, provider) WHERE id=?",
                            (self.now(), model, json.dumps(usage) if usage is not None else None,
@@ -727,6 +734,7 @@ class Store:
 
     def _fail(self, db, turn: Turn, kind, detail, reset_at, state, model=None, usage=None):
         now = self.now()
+        db.execute("DELETE FROM cancellations WHERE turn_id=? AND confirmed IS NULL", (turn.id,))
         db.execute("UPDATE turns SET state=?, ended_at=?, model=COALESCE(?, model), "
                    "usage=COALESCE(?, usage) WHERE id=?",
                    (state, now, model, json.dumps(usage) if usage is not None else None, turn.id))
@@ -788,7 +796,8 @@ class Store:
 
     def _expire(self, db):
         expired = []
-        rows = db.execute(_TURN_SELECT + "WHERE state='running' AND lease_until <= ?",
+        rows = db.execute(_TURN_SELECT + "WHERE state='running' AND lease_until <= ? "
+                          "AND NOT EXISTS (SELECT 1 FROM cancellations c WHERE c.turn_id=t.id)",
                           (self.now(),)).fetchall()
         for row in rows:
             turn = _turn(row)

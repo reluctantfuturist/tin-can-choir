@@ -21,6 +21,7 @@ import time
 import tomllib
 
 from . import subagents
+from .cancellation import Stopped, stop_group
 from .pressure import probe, sample
 from .machines import FRAME, MAX_BYTES, MAX_FILES, NAME, machine_id
 from .store import ChoirError, TurnClosed
@@ -55,7 +56,7 @@ def report(cfg):
                 pass
     readings = sample(cfg.get("_sample"))
     cfg["_sample"] = readings["sampled_at"], readings["swapouts"]
-    return dict(hardware(), machine_id=machine_id(cfg["name"], cfg),
+    return dict(hardware(), can_cancel=True, machine_id=machine_id(cfg["name"], cfg),
                 tasks=sorted(cfg["tasks"]), providers=cfg.get("providers", {}),
                 free_disk_gib=round(shutil.disk_usage(cfg["workdir"]).free/2**30, 1),
                 power=power, **readings)
@@ -172,7 +173,7 @@ def execute(cfg, body, folder, ping=lambda **kw: None, *, model=None, effort=Non
         try:
             while True:
                 try:
-                    code = proc.wait(timeout=min(15, max(0, deadline-time.monotonic())))
+                    code = proc.wait(timeout=min(5, max(0, deadline-time.monotonic())))
                     text = f"{task} exited {code}"
                     break
                 except subprocess.TimeoutExpired:
@@ -187,6 +188,9 @@ def execute(cfg, body, folder, ping=lambda **kw: None, *, model=None, effort=Non
                             active = ping(subagents=rows)
                         else:
                             active = ping()
+                    except Stopped:
+                        stop_group(proc)
+                        raise
                     except (OSError, ValueError, ChoirError):
                         print("Heartbeat failed. Retaining task output locally.", file=sys.stderr)
                         continue
@@ -237,18 +241,34 @@ def cycle(cfg, pending, call=ssh):
                            text=f"Worker interrupted. Task may still be running. Check {folder.name} before retrying."))
 
         def ping(**observations):
-            return call(cfg, dict(ids, op="ping", **observations)).get("active")
+            answer = call(cfg, dict(ids, op="ping", **observations))
+            if answer.get("cancel") is True:
+                raise Stopped()
+            return answer.get("active")
 
         try:
+            if job.get("cancel") is True:
+                raise Stopped()
             text, files = execute(cfg, job["body"], folder, ping,
                                   model=job.get("model"), effort=job.get("effort"))
+        except Stopped:
+            try:
+                files = artifacts(folder)
+            except (ChoirError, OSError):
+                files = {}
+            detail = f"Partial output retained on worker in {folder.name}."
+            if files:
+                detail += " Files: " + ", ".join(sorted(files))
+            request = dict(ids, op="stopped", files=files, detail=detail)
+            save(pending, request)
         except TurnClosed as exc:
             save(pending, dict(ids, op="result", text=str(exc), files={}))
             return reject(pending)
-        request = dict(ids, op="result", text=text, files=files or {})
-        save(pending, request)
-        if files is not None:
-            shutil.rmtree(folder, ignore_errors=True)
+        else:
+            request = dict(ids, op="result", text=text, files=files or {})
+            save(pending, request)
+            if files is not None:
+                shutil.rmtree(folder, ignore_errors=True)
     answer = call(cfg, request)
     if answer.get("accepted") is False:
         return reject(pending)

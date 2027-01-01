@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import quota
+from . import cancellation, quota
 from .handoffs import INLINE_BYTES, turn_page
 from .observations import briefing, excerpt, guidance
 from .crew import AgentConfig, Crew
@@ -257,10 +257,22 @@ class Bridge:
                 # another lane's gateway key. Values never pass through here.
                 kw["withhold_env"] = tuple(sorted({a.api_key_env for a in
                                                    self.crew.agents.values() if a.api_key_env}))
+            if agent.provider in ("claude", "muse", "codex"):
+                kw["cancelled"] = lambda: cancellation.pending(self.store, turn.id)
+                if kw["cancelled"]():
+                    raise cancellation.Stopped()
             req = base.TurnRequest(**kw)
             # This agent's own provider only. A failure below is recorded and held;
             # there is no fallback or reroute, least of all to a metered gateway (G1).
             result = provider.run_turn(req)
+        except cancellation.Stopped:
+            if not cancellation.confirm(self.store, turn.id):
+                raise
+            entry.ok, entry.note = True, "cancelled"
+            with self._lock:
+                self.log.append(entry)
+            self.on_event(f"turn {turn.id} {agent.name}: cancelled")
+            return entry
         except Exception as exc:  # adapter bug or missing module: record, never retry here
             kind = "missing_cli" if isinstance(exc, (ChoirError, ImportError)) else "crash"
             result = None
