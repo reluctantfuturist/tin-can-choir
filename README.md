@@ -41,6 +41,15 @@ choir inbox you
 choir thread ID
 ```
 
+### Cancelling a job
+
+The sender or operator can use `choir cancel BRIEF_ID` for a local or paired
+job. Check `choir read BRIEF_ID` for progress. Queued briefs can be cancelled
+immediately. Running Claude Code, Codex and Muse CLI jobs stop locally.
+[Paired workers](docs/machines.md) acknowledge a stop on reconnect. A pending
+request keeps the slot occupied. Text-only endpoints cannot stop a request
+already sent to a remote provider.
+
 ## How it works
 
 - `choir init` writes the agent configuration to `.choir/crew.toml` and creates `.choir/choir.db`. Without `--agent` it configures two offline agents.

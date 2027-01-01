@@ -193,8 +193,6 @@ print(sys.stdin.read())
         job = self.poll()
         self.assertEqual(job["message"], msg.id)
         self.assertFalse(self.poll())
-        with self.assertRaises(ChoirError):
-            m.cancel(self.crew, self.store, msg.id, "lead")
         self.now += timedelta(seconds=m.LEASE-1)
         self.assertTrue(self.remote(self.cfg, dict(job, op="ping"))["active"])
         self.now += timedelta(seconds=65)
@@ -206,6 +204,8 @@ print(sys.stdin.read())
         self.assertEqual(self.store.inbox("lead")[0].kind, "notice")
         late = dict(job, op="result", text="late", files={})
         m.cancel(self.crew, self.store, msg.id, "lead")
+        self.assertIsNone(self.store.result_for(msg.id))
+        self.assertTrue(self.remote(self.cfg, dict(job, op="stopped"))["accepted"])
         self.assertFalse(self.remote(self.cfg, late)["accepted"])
         self.assertNotIn("laptop", self.store.holds())
         self.assertFalse(self.poll())
@@ -359,6 +359,76 @@ build = ["make"]
         with self.assertRaises(ChoirError):
             worker.read_config(cfg)
 
+    def test_cancel_tree_disconnect_lost_stop_ack_and_next_job(self):
+        from choir import cancellation
+        msg = self.store.send("lead", "laptop", "build")
+        other = self.store.send("lead", "laptop", "render")
+        self.cfg["tasks"]["build"] = [sys.executable, "-c", """
+import os, pathlib, sys, subprocess, time
+subprocess.Popen([sys.executable, "-c", "import signal, time, pathlib; signal.signal(signal.SIGTERM,signal.SIG_IGN); pathlib.Path('ready').touch(); time.sleep(1.5); pathlib.Path('orphan').touch()"])
+pathlib.Path(os.environ['CHOIR_ARTIFACTS'], 'partial').write_bytes(b'work')
+time.sleep(10)
+"""]
+        wait = subprocess.Popen.wait
+        job = {}
+        def transfer(cfg, req):
+            if req["op"] == "poll":
+                job.update(self.remote(cfg,req))
+                return job
+            if req["op"] == "ping" and (self.root/"ready").exists():
+                if not cancellation.pending(self.store,job["turn"]):
+                    with self.assertRaises(ChoirError):
+                        m.cancel(self.crew,self.store,msg.id,"desktop")
+                    for _ in range(2):
+                        self.assertEqual(m.cancel(self.crew,self.store,msg.id,"lead"),"cancel_requested")
+                    self.now += timedelta(seconds=m.LEASE*2)
+                    self.assertFalse(self.poll())
+                    self.assertIsNone(self.store.result_for(msg.id))
+                    raise ConnectionError("offline")
+            if req["op"] == "stopped":
+                self.assertTrue(self.remote(cfg,req)["accepted"])
+                raise ConnectionError("lost ack")
+            return self.remote(cfg,req)
+        with patch.object(subprocess.Popen, "wait",lambda p,timeout=None:wait(p,min(.1,timeout) if timeout else None)):
+            with self.assertRaises(ConnectionError):
+                worker.cycle(self.cfg,self.pending,transfer)
+        self.assertEqual(json.loads(self.pending.read_text())["op"],"stopped")
+        self.assertTrue(worker.cycle(self.cfg,self.pending,self.remote))
+        self.assertFalse(self.pending.exists())
+        self.assertEqual(m.cancel(self.crew,self.store,msg.id,"lead"),"cancelled")
+        self.assertEqual(self.store.get_turn(job["turn"]).state,"cancelled")
+        self.assertEqual(len(self.store.inbox("lead")),1)
+        self.assertEqual(self.poll()["message"],other.id)
+        self.assertFalse(self.remote(self.cfg, dict(job,op="result",text="late",files={}))["accepted"])
+        m.fetch(self.store,msg.id,self.root/"saved")
+        self.assertEqual((self.root/"saved"/"partial").read_bytes(),b"work")
+        import time
+        time.sleep(1.5)
+        self.assertFalse((self.root/"orphan").exists())
+
+    def test_cancel_after_lost_poll_prevents_launch(self):
+        msg = self.store.send("lead","laptop","render")
+        def lose(cfg,req):
+            self.remote(cfg,req)
+            raise ConnectionError
+        with self.assertRaises(ConnectionError):
+            worker.cycle(self.cfg,self.pending,lose)
+        m.cancel(self.crew,self.store,msg.id,"lead")
+        worker.cycle(self.cfg,self.pending,self.remote)
+        self.assertFalse((self.root/"runs").exists())
+        self.assertIn("cancelled",self.store.result_for(msg.id).body)
+
+    def test_no_forged_stop_or_wrong_message_and_completion_wins_race(self):
+        msg = self.store.send("lead","laptop","render")
+        job = self.poll()
+        self.assertFalse(self.remote(self.cfg,dict(job,op="stopped"))["accepted"])
+        m.cancel(self.crew,self.store,msg.id,"lead")
+        with self.assertRaises(ChoirError):
+            self.remote(self.cfg,dict(job,op="stopped",message="another"))
+        self.assertTrue(self.remote(self.cfg,dict(job,op="result",text="finished",files={}))["accepted"])
+        self.assertFalse(self.remote(self.cfg,dict(job,op="stopped"))["accepted"])
+        self.assertEqual(self.store.result_for(msg.id).body,"finished")
+
     def test_revoked_heartbeat_stops_group_and_preserves_output(self):
         msg = self.store.send("lead", "laptop", "build")
         self.cfg["tasks"]["build"] = [sys.executable, "-c",
@@ -398,6 +468,9 @@ build = ["make"]
         self.assertIn("laptop", self.store.holds())
         self.assertFalse(self.poll())
         m.cancel(self.crew, self.store, first.id, "lead")
+        self.assertFalse(self.poll())
+        self.assertTrue(self.remote(self.cfg, dict(job, op="ping"))["cancel"])
+        self.assertTrue(self.remote(self.cfg, dict(job, op="stopped"))["accepted"])
         self.assertNotIn("laptop", self.store.holds())
         self.assertEqual(self.poll()["message"], last.id)
         self.assertFalse(self.remote(self.cfg, dict(job, op="ping"))["active"])
